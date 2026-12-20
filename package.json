@@ -11,7 +11,8 @@
     "assets": "node scripts/prepare-assets.js",
     "predev": "npm run assets",
     "prebuild": "npm run assets",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:canvas": "npm run build && node --test test/browser/canvas.js"
   },
   "dependencies": {
     "@fastify/static": "^11.0.0",
@@ -21,12 +22,13 @@
   "devDependencies": {
     "@vitejs/plugin-react": "^5.0.0",
     "concurrently": "^9.2.0",
+    "playwright-core": "1.66.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "vite": "^7.0.0"
   },
   "license": "GPL-3.0-only",
-  "description": "Canvas and Web Audio player for Emby, local media and optional short dramas",
+  "description": "Canvas and Web Audio player for car browsers without an HTML video element",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/liuzihao1231/liauto-tv.git"
