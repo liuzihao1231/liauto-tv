@@ -6,19 +6,38 @@
 
 这是独立的社区项目，与理想汽车及相关媒体平台没有隶属或合作关系。**请在安全停车后使用**，仅播放你有权访问的内容。
 
+![Emby 的 HLS 播放界面，顶部可选择字幕和播放方式](docs/screenshots/emby.jpg)
+
 ## 不用 `<video>`，画面和声音怎么播放？
 
 [CanvasPlayer](src/CanvasPlayer.js) 通过 libmedia 读取媒体流，使用 WebCodecs 或 WASM 解码。画面逐帧绘制到 **Canvas**，声音通过 **Web Audio** 输出。支持 AudioWorklet 时，播放器根据已送入音频输出的样本校准画面。
 
 这个约束也适用于后台和兼容路径。播放器不创建隐藏或临时的 `<video>`，也不从原生视频元素复制画面。若媒体只能通过 libmedia 的 MSE 模式播放，播放器会提示不兼容。Emby 用户可以尝试切换到“流畅转码”。
 
-[浏览器回归测试](test/browser/canvas.js) 会在页面启动前监听元素创建和 DOM 插入，同时检查 Canvas 是否持续绘制不同的画面。
+### Chrome 开发者工具实测
+
+这次测试从页面启动一直记录到第二集播放完毕，覆盖暂停、续播、跳转、切换片源和自动连播。**全程没有检测到 `<video>` 元素的创建或插入。**
+
+![Chrome DevTools 控制台显示各阶段的 Canvas 数量，以及始终为零的 video 创建、插入和 DOM 计数](docs/screenshots/devtools.png)
+
+截图沿用[浏览器回归测试](test/browser/canvas.js)的监听代码，在页面脚本运行前开始计数。控制台中的 `playbackChecks` 是为截图记录的 8 次采样。
+
+- `videoCreated` 和 `videoInserted` 分别记录通过 `createElement` 或 `createElementNS` 创建的 `<video>` 数量和插入 DOM 的次数。元素被移除后，累计值仍会保留。
+- `videoInDOM` 是每次采样时页面中的 `<video>` 数量。最后一条控制台命令直接查询了这个值。
+
+[在本机运行同样的检查](#验证全程无-video)，还可以验证 Canvas 是否持续绘制不同的画面。
 
 ## 播放体验
 
 - **Emby** 支持分层浏览、搜索、继续观看、原画直放和 HLS 转码。可选字幕，默认优先简体中文。选中字幕后由 Emby 转码烧录，切回原画会关闭字幕。
 - **短剧** 支持搜索、选集、自动连播和 1×、1.5×、2× 倍速。播放时 NAS 提前准备下一集。遇到锁定集或最后一集就停止。
 - **本地视频** 支持预先转好的 HLS 和 MP4。每个影片目录使用 `index.m3u8` 或 `index.mp4` 作为入口。
+
+| 短剧 · 2× 播放，下一集已缓存 | 本地 MP4 · 拖动进度条可跳转 |
+| --- | --- |
+| ![短剧播放界面，显示下一集已缓存、2 倍速和上下集按钮](docs/screenshots/drama.jpg) | ![本地 MP4 播放界面，底部显示时间和进度条](docs/screenshots/local.jpg) |
+
+截图来自桌面版 Chrome，使用模拟片库和本地测试片。测试片由 [湖畔](https://images.unsplash.com/photo-1470770841072-f978cf4d019e)、[夜景](https://images.unsplash.com/photo-1519608487953-e999c86e7455)和[山峰](https://images.unsplash.com/photo-1469474968028-56623f02e42e)照片制作，照片适用 [Unsplash 许可](https://unsplash.com/license)。
 
 ## 用 Docker Compose 启动
 
