@@ -1,0 +1,23 @@
+FROM node:22-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-fund --no-audit
+COPY scripts ./scripts
+RUN npm run assets
+COPY src ./src
+COPY index.html vite.config.js ./
+RUN npm run build && npm prune --omit=dev --no-fund --no-audit
+
+FROM node:22-bookworm-slim
+WORKDIR /app
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080 VIDEO_ROOT=/media CACHE_ROOT=/cache TRANSCODED_ROOT=/hls
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /media /cache /hls && chown node:node /cache
+COPY package.json LICENSE THIRD_PARTY.md ./
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY server ./server
+USER node
+EXPOSE 8080
+CMD ["node", "server/index.js"]

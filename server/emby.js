@@ -1,0 +1,391 @@
+import { installDrama } from "./drama.js";
+import { randomBytes } from "node:crypto";
+import { Readable } from "node:stream";
+
+const key = () => randomBytes(16).toString("hex");
+const lifetime = 7 * 86400;
+const failure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+function id(value) {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(value))
+    throw failure(400, "无效的媒体编号");
+  return value;
+}
+
+function card(item) {
+  const episode = item.Type === "Episode";
+  return {
+    id: item.Id,
+    name: episode ? [item.SeriesName, item.Name].filter(Boolean).join(" · ") : item.Name,
+    type: item.Type,
+    folder: !!item.IsFolder || ["Series", "Season", "CollectionFolder", "BoxSet"].includes(item.Type),
+    image: item.ImageTags?.Primary ? "/api/emby/image/" + item.Id : null,
+    year: item.ProductionYear,
+    season: item.ParentIndexNumber,
+    number: item.IndexNumber,
+    duration: Math.round((item.RunTimeTicks || 0) / 10000),
+    position: Math.round((item.UserData?.PlaybackPositionTicks || 0) / 10000),
+    played: !!item.UserData?.Played,
+  };
+}
+
+// Only relay references returned by Emby for this item. Never accept a URL from the browser.
+export function rewritePlaylist(text, base, play) {
+  if (!text.trimStart().startsWith("#EXTM3U")) throw failure(502, "Emby 未返回播放列表");
+  const entries = [];
+  const segment = (link) => {
+    const url = new URL(link, base);
+    const prefix = new URL(base).pathname.replace(/[^/]+$/, "");
+    if (
+      url.origin !== new URL(base).origin ||
+      !url.pathname.toLowerCase().startsWith(prefix.toLowerCase()) ||
+      !/\.(ts|mp4|m4s|aac)$/i.test(url.pathname)
+    )
+      throw failure(502, "分片地址不受支持");
+    for (const k of [...url.searchParams.keys()]) {
+      if (/^(api_key|x-emby-token|token)$/i.test(k)) url.searchParams.delete(k);
+    }
+    const index = entries.push(url) - 1;
+    return "/api/emby/play/" + play.key + "/segment/" + index + "." + url.pathname.split(".").pop();
+  };
+  const output = text
+    .split(/\r?\n/)
+    .map((line) => {
+      if (!line) return "";
+      if (!line.startsWith("#")) return segment(line.trim());
+      return line.replace(/URI="([^"]+)"/g, (_, link) => 'URI="' + segment(link) + '"');
+    })
+    .join("\n");
+  play.segments = entries;
+  return output;
+}
+
+export function installEmby(app, baseUrl = process.env.EMBY_URL) {
+  const sessions = new Map();
+  const attempts = new Map();
+  const root = baseUrl?.replace(/\/+$/, "").replace(/\/emby$/i, "") + "/emby";
+  const profile = (s) => ({
+    enabled: !!baseUrl,
+    drama: !!(baseUrl && process.env.DRAMA_URL),
+    user: s?.name || null,
+    local: !baseUrl || !!s?.local,
+  });
+  const expire = () => {
+    for (const [k, s] of sessions) if (s.expires <= Date.now()) sessions.delete(k);
+    for (const [k, v] of attempts) if (v.until <= Date.now()) attempts.delete(k);
+  };
+  const timer = setInterval(expire, 60000);
+  timer.unref();
+  app.addHook("onClose", async () => clearInterval(timer));
+  app.decorateRequest("viewer", null);
+  app.addHook("onRequest", async (req, reply) => {
+    reply
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Referrer-Policy", "no-referrer")
+      .header("X-Frame-Options", "DENY");
+    const route = req.routeOptions.url || "";
+    if (!/^\/(api|hls|cache)\//.test(route)) return;
+    reply.header("Cache-Control", "private, no-store");
+    if (!baseUrl) return;
+    const sid = req.headers.cookie?.match(/(?:^|;\s*)liauto_session=([a-f0-9]{32})(?:;|$)/)?.[1];
+    const s = sessions.get(sid);
+    if (s?.expires > Date.now()) req.viewer = s;
+    if (
+      req.method === "POST" &&
+      (["cross-site", "same-site"].includes(req.headers["sec-fetch-site"]) ||
+        !req.headers["content-type"]?.startsWith("application/json"))
+    ) {
+      return reply.code(403).send({ error: "请从本站提交" });
+    }
+    if (["/api/session", "/api/login", "/api/health"].includes(route)) return;
+    if (!req.viewer) return reply.code(401).send({ error: "请重新登录 Emby" });
+    if (
+      !s.local &&
+      !route.startsWith("/api/emby/") &&
+      !route.startsWith("/api/drama/") &&
+      route !== "/api/logout"
+    )
+      return reply.code(403).send({ error: "该账号没有本地目录权限" });
+  });
+  app.get("/api/session", async (req) => profile(req.viewer));
+  if (!baseUrl) return;
+  installDrama(app, process.env.DRAMA_URL);
+
+  const endpoint = (path, query = {}) => new URL(root + path + "?" + new URLSearchParams(query));
+  async function upstream(s, url, { body, stream, range, signal } = {}) {
+    const headers = {
+      Authorization:
+        'Emby Client="Liauto TV", Device="Browser", DeviceId="' +
+        s.device +
+        '", Version="1.0.0"' +
+        (s.uid ? ', UserId="' + s.uid + '"' : ""),
+      "Accept-Encoding": "identity",
+    };
+    if (s.token) headers["X-Emby-Token"] = s.token;
+    if (body) headers["Content-Type"] = "application/json";
+    if (range) headers.Range = range;
+    let res;
+    try {
+      res = await fetch(url, {
+        headers,
+        redirect: "error",
+        signal: signal || AbortSignal.timeout(20000),
+        method: body ? "POST" : "GET",
+        body: body && JSON.stringify(body),
+      });
+    } catch {
+      throw failure(502, "无法连接 Emby，请稍后重试");
+    }
+    if (res.status === 401) sessions.delete(s.sid);
+    if (!res.ok) {
+      await res.body?.cancel();
+      if (!s.token && res.status < 500) throw failure(401, "账号或密码错误，或账号被限制");
+      throw failure(
+        [401, 403, 404, 416].includes(res.status) ? res.status : 502,
+        res.status === 401 ? "登录已过期" : "Emby 无法提供此内容，请检查权限或转码设置",
+      );
+    }
+    if (stream) return res;
+    if (res.status === 204) return null;
+    try {
+      return await res.json();
+    } catch {
+      throw failure(502, "Emby 响应异常，请检查服务地址");
+    }
+  }
+
+  app.post("/api/login", { bodyLimit: 4096 }, async (req, reply) => {
+    const { username, password } = req.body || {};
+    if (typeof username !== "string" || !username.trim() || typeof password !== "string" || !password)
+      throw failure(400, "请输入账号和密码");
+    expire();
+    const rate = attempts.get(req.ip) || { count: 0, until: Date.now() + 60000 };
+    attempts.set(req.ip, rate);
+    if (++rate.count > 8) throw failure(429, "尝试次数过多，请一分钟后重试");
+    const s = { sid: key(), device: key(), expires: Date.now() + lifetime * 1000, plays: new Map() };
+    const data = await upstream(s, endpoint("/Users/AuthenticateByName"), {
+      body: { Username: username.trim(), Pw: password },
+    });
+    if (!data?.AccessToken || !data.User?.Id) throw failure(401, "登录失败");
+    s.token = data.AccessToken;
+    s.uid = id(data.User.Id);
+    s.name = data.User.Name;
+    // A local reverse proxy can make external callers appear local to Emby.
+    if (process.env.REQUIRE_REMOTE_ACCESS === "true" && data.User.Policy?.EnableRemoteAccess === false) {
+      await upstream(s, endpoint("/Sessions/Logout"), { body: {} }).catch(() => {});
+      throw failure(403, "该 Emby 账号未获远程访问权限");
+    }
+    s.local =
+      !!data.User.Policy?.IsAdministrator ||
+      (process.env.LOCAL_USERS || "")
+        .split(",")
+        .map((x) => x.trim())
+        .includes(s.name);
+    if (req.viewer) sessions.delete(req.viewer.sid);
+    if (sessions.size >= 128) sessions.delete(sessions.keys().next().value);
+    sessions.set(s.sid, s);
+    const secure = req.headers["x-forwarded-proto"] === "https" || req.headers.origin?.startsWith("https://");
+    reply.header(
+      "Set-Cookie",
+      "liauto_session=" +
+        s.sid +
+        "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
+        lifetime +
+        (secure ? "; Secure" : ""),
+    );
+    return profile(s);
+  });
+  app.post("/api/logout", async (req, reply) => {
+    const s = req.viewer;
+    sessions.delete(s.sid);
+    reply.header("Set-Cookie", "liauto_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+    await upstream(s, endpoint("/Sessions/Logout"), { body: {} }).catch(() => {});
+    return { ok: true };
+  });
+
+  app.get("/api/emby/items", async (req) => {
+    const s = req.viewer;
+    const { view, parent, search, start } = req.query;
+    const offset = Math.max(0, Math.min(1000000, parseInt(start, 10) || 0));
+    const params = { StartIndex: offset, Limit: 48, EnableUserData: true, ImageTypeLimit: 1 };
+    let path = "/Users/" + s.uid + "/Items";
+    if (search)
+      Object.assign(params, {
+        SearchTerm: String(search).slice(0, 120),
+        Recursive: true,
+        IncludeItemTypes: "Movie,Series,Episode,Video",
+      });
+    else if (parent)
+      Object.assign(params, { ParentId: id(parent), SortBy: "SortName", SortOrder: "Ascending" });
+    else if (view === "libraries") path = "/Users/" + s.uid + "/Views";
+    else if (view === "resume") {
+      path += "/Resume";
+      params.MediaTypes = "Video";
+    } else
+      Object.assign(params, {
+        Recursive: true,
+        IncludeItemTypes: "Movie,Series,Video",
+        SortBy: "DateCreated",
+        SortOrder: "Descending",
+      });
+    const data = await upstream(s, endpoint(path, params));
+    return { items: data.Items.map(card), total: data.TotalRecordCount ?? data.Items.length };
+  });
+
+  async function relay(req, reply, url) {
+    const controller = new AbortController();
+    reply.raw.once("close", () => controller.abort());
+    const deadline = setTimeout(() => controller.abort(), 45000);
+    let res;
+    try {
+      res = await upstream(req.viewer, url, {
+        stream: true,
+        range: req.headers.range,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(deadline);
+    }
+    reply.code(res.status);
+    for (const h of ["content-range", "content-length", "accept-ranges", "content-type"]) {
+      if (res.headers.has(h)) reply.header(h, res.headers.get(h));
+    }
+    if (!res.body || req.method === "HEAD") {
+      await res.body?.cancel();
+      return reply.send();
+    }
+    return reply.send(Readable.fromWeb(res.body));
+  }
+  app.get("/api/emby/image/:id", async (req, reply) =>
+    relay(
+      req,
+      reply,
+      endpoint("/Items/" + id(req.params.id) + "/Images/Primary", {
+        MaxWidth: 360,
+        Quality: 85,
+        Format: "jpg",
+      }),
+    ),
+  );
+
+  app.post("/api/emby/prepare/:id", async (req) => {
+    const s = req.viewer;
+    const item = await upstream(s, endpoint("/Users/" + s.uid + "/Items/" + id(req.params.id)));
+    if (item.IsFolder || item.MediaType !== "Video" || item.PlayAccess === "None")
+      throw failure(403, "当前条目无法播放");
+    const detail = item.MediaSources?.length
+      ? item
+      : await upstream(s, endpoint("/Items/" + id(item.Id) + "/PlaybackInfo", { UserId: s.uid }));
+    const source = detail.MediaSources?.[0];
+    if (!source) throw failure(403, "当前条目无法播放");
+    const tracks = source.MediaStreams?.length ? source.MediaStreams : item.MediaStreams || [];
+    const video = tracks.find((t) => t.Type === "Video");
+    const audio =
+      tracks.find((t) => t.Type === "Audio" && t.IsDefault) || tracks.find((t) => t.Type === "Audio");
+    const compatible =
+      source.Container?.split(",").includes("mp4") &&
+      video?.Codec === "h264" &&
+      (!audio || ["aac", "mp3"].includes(audio.Codec)) &&
+      (source.Bitrate || 0) < 8000000;
+    const subtitles = tracks
+      .filter((t) => t.Type === "Subtitle" && Number.isInteger(t.Index))
+      .map((t) => {
+        const label = t.DisplayTitle || t.Title || t.DisplayLanguage || t.Language || "字幕 " + t.Index;
+        return {
+          index: t.Index,
+          label: label + (t.IsExternal ? " · 外挂" : ""),
+          chinese: /中文|简体|繁体|汉语|國語|中字|chs|cht|chinese|zho|chi\b|zh\b/i.test(
+            [t.Language, t.Title, t.DisplayTitle, t.DisplayLanguage].join(" "),
+          ),
+          preferred: t.IsDefault || source.DefaultSubtitleStreamIndex === t.Index,
+        };
+      });
+    const preferred =
+      subtitles.find((t) => t.chinese && /简|chs/i.test(t.label)) ||
+      subtitles.find((t) => t.chinese) ||
+      subtitles.find((t) => t.preferred);
+    const choice = req.body?.subtitle ?? preferred?.index ?? -1;
+    const subtitle = subtitles.find((t) => t.index === choice)?.index ?? -1;
+    // Encode the chosen track into the video so PGS and styled ASS work on Canvas as well.
+    const direct = subtitle < 0 && (req.body?.mode === "direct" || (req.body?.mode !== "hls" && compatible));
+    const play = { key: key(), item: id(item.Id), source: id(source.Id || item.Id), subtitle, direct };
+    if (s.plays.size >= 4) s.plays.delete(s.plays.keys().next().value);
+    s.plays.set(play.key, play);
+    const ext = direct ? (source.Container || "mp4").split(",")[0] : "m3u8";
+    return {
+      playId: play.key,
+      subtitles,
+      subtitle,
+      ext,
+      mode: direct ? "direct" : "hls",
+      position: card(item).position,
+      libmediaUrl: "/api/emby/play/" + play.key + (direct ? "/file" : "/index.m3u8"),
+    };
+  });
+  function current(req) {
+    const play = req.viewer.plays.get(req.params.play);
+    if (!play) throw failure(404, "请重新选择影片");
+    return play;
+  }
+  function streamUrl(s, p) {
+    const params = { MediaSourceId: p.source, PlaySessionId: p.key, DeviceId: s.device, UserId: s.uid };
+    if (p.direct) return endpoint("/Videos/" + p.item + "/stream", { ...params, Static: true });
+    return endpoint("/Videos/" + p.item + "/main.m3u8", {
+      ...params,
+      Container: "ts",
+      SegmentContainer: "ts",
+      SubtitleStreamIndex: p.subtitle,
+      ...(p.subtitle >= 0 ? { SubtitleMethod: "Encode" } : {}),
+      VideoCodec: "h264",
+      AudioCodec: "aac",
+      VideoBitRate: 3800000,
+      AudioBitRate: 160000,
+      MaxAudioChannels: 2,
+      MaxWidth: 1920,
+      MaxHeight: 1080,
+      MaxVideoBitDepth: 8,
+      SegmentLength: 4,
+      EnableAutoStreamCopy: false,
+    });
+  }
+  app.get("/api/emby/play/:play/file", async (req, reply) => {
+    const p = current(req);
+    if (!p.direct) throw failure(404, "请重新选择影片");
+    return relay(req, reply, streamUrl(req.viewer, p));
+  });
+  app.get("/api/emby/play/:play/index.m3u8", async (req, reply) => {
+    const p = current(req);
+    if (p.direct) throw failure(404, "请重新选择影片");
+    const url = streamUrl(req.viewer, p);
+    const res = await upstream(req.viewer, url, { stream: true });
+    return reply.type("application/vnd.apple.mpegurl").send(rewritePlaylist(await res.text(), url, p));
+  });
+  app.get("/api/emby/play/:play/segment/:file", async (req, reply) => {
+    const index = req.params.file.match(/^(\d+)\.(?:ts|mp4|m4s|aac)$/i)?.[1];
+    const url = current(req).segments?.[index];
+    if (!url) throw failure(404, "找不到分片");
+    return relay(req, reply, url);
+  });
+  app.post("/api/emby/play/:play/report", async (req) => {
+    const p = current(req);
+    const { event, position, paused } = req.body;
+    const suffix = new Map([
+      ["start", ""],
+      ["progress", "/Progress"],
+      ["stop", "/Stopped"],
+    ]).get(event);
+    if (suffix === undefined || !Number.isFinite(position) || position < 0) throw failure(400, "无效进度");
+    const body = {
+      ItemId: p.item,
+      MediaSourceId: p.source,
+      PlaySessionId: p.key,
+      SubtitleStreamIndex: p.subtitle,
+      PositionTicks: Math.round(position * 10000),
+      IsPaused: !!paused,
+      CanSeek: true,
+      PlayMethod: p.direct ? "DirectPlay" : "Transcode",
+    };
+    const res = await upstream(req.viewer, endpoint("/Sessions/Playing" + suffix), { body, stream: true });
+    await res.body?.cancel();
+    return { ok: true };
+  });
+}

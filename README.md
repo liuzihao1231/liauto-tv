@@ -1,0 +1,103 @@
+# liauto-tv
+
+面向车机浏览器的自托管播放器。用已有的 Emby 账号登录，在一个页面里浏览 Emby 片库、本地视频和可选的红果短剧。
+
+这是独立的社区项目，与理想汽车及相关媒体平台没有隶属或合作关系。**请在安全停车后使用**，仅播放你有权访问的内容。
+
+## 播放体验
+
+- **Emby** 支持分层浏览、搜索、继续观看、原画直放和 HLS 转码。可选字幕，默认优先简体中文。选中字幕后由 Emby 转码烧录，切回原画会关闭字幕。
+- **短剧** 支持搜索、选集、自动连播和 1×、1.5×、2× 倍速。播放时 NAS 提前准备下一集。遇到锁定集或最后一集就停止。
+- **本地视频** 支持预先转好的 HLS 和 MP4。每个影片目录使用 `index.m3u8` 或 `index.mp4` 作为入口。
+- **播放核心** 用 Canvas 显示画面、Web Audio 输出声音，全程不创建 HTML `<video>` 元素。通过 libmedia 使用 WebCodecs 或 WASM 解码。
+
+## 用 Docker Compose 启动
+
+需要 Docker Compose v2 和一个可从容器访问的 Emby 服务。首次构建需要访问 npm、GitHub 和基础镜像源。
+
+```sh
+git clone https://github.com/liuzihao1231/liauto-tv.git
+cd liauto-tv
+cp .env.example .env
+```
+
+编辑 `.env`，至少填写 `EMBY_URL`，例如 `http://emby.lan:8096`。如果 Emby 在宿主机上，请填写容器能访问的地址。账号密码在登录页输入，不要写进配置文件。
+
+```sh
+docker compose up -d --build
+docker compose ps
+```
+
+在部署机器上打开 [http://127.0.0.1:8088](http://127.0.0.1:8088)，登录后选择影片，等到提示已加载再点击画面。再次点击可暂停或继续。
+
+### 用车机访问
+
+默认端口只监听本机。如果反向代理在另一台设备上，将 `PLAYER_BIND` 改为 NAS 的局域网地址并重新执行 `docker compose up -d`。让代理通过 HTTPS 转发到播放器，保留 Host、Range 和 X-Forwarded-Proto，关闭代理缓存。首次转码可能耗时较长，建议将代理读取超时设为 300 秒。
+
+车机端优先使用 HTTPS，以便使用 AudioWorklet。请限制后端端口的访问范围，不要把短剧服务单独暴露到公网。登录会话保存在进程内存中，重启播放器后需要重新登录。
+
+| 配置项 | 用途 | 默认值 |
+| --- | --- | --- |
+| `EMBY_URL` | Emby 服务地址，Compose 启动时必填 | 空 |
+| `PLAYER_BIND` | 宿主机监听地址 | `127.0.0.1` |
+| `PLAYER_PORT` | 宿主机端口 | `8088` |
+| `HLS_DIR` | 只读挂载的本地片库目录 | `./transcoded` |
+| `LOCAL_USERS` | 额外允许浏览本地片库的 Emby 用户名，逗号分隔 | 仅管理员 |
+| `DRAMA_URL` | 可选短剧服务的内部地址 | 关闭 |
+
+Compose 默认要求 Emby 账号具备远程访问权限。原画直放建议使用 H.264/AAC MP4。无法解码或需要字幕时可选“流畅转码”，转换能力取决于 Emby 服务和账号权限。
+
+## 可选功能
+
+### 短剧
+
+播放器通过单独部署的 [短剧猫](https://github.com/kiroswu/hongguo-shortdramabox) 获取列表和播放信息。仓库不包含第三方程序、片源或账号。使用前请阅读上游的使用说明和非商业用途限制。以下辅助脚本适用于 Linux x86_64 容器，需要 curl 及 sha256sum 或 shasum。
+
+```sh
+sh hongguo-cat/download.sh
+```
+
+脚本会下载并校验固定的 v0.9.11 发布文件。在 `.env` 中取消以下两行的注释，然后重新执行 `docker compose up -d --build`。
+
+```dotenv
+COMPOSE_PROFILES=drama
+DRAMA_URL=http://shortdrama:9587
+```
+
+如果你已运行兼容服务，只需设置 `DRAMA_URL`。短剧内容能否播放取决于上游可用性和访问权限。首次播放由 FFmpeg 在服务端转码，缓存位于容器内的 `/tmp/liauto-drama`。每次新增缓存时按 24 小时和 1 GiB 清理，重新创建容器会清空缓存。
+
+### 本地片库
+
+将影片放在 `HLS_DIR` 下，每部影片独立一个子目录。HLS 播放列表和它引用的分片应放在一起。macOS 用户可以安装 FFmpeg 后用仓库中的 VideoToolbox 脚本预转码。
+
+```sh
+bash scripts/transcode-to-hls.sh /path/to/movie.mkv ./transcoded 影片名
+```
+
+## 缓冲和音画同步
+
+| 缓存位置 | 目标 | 作用 |
+| --- | --- | --- |
+| 浏览器压缩数据 | 短剧 60 秒，Emby 和本地视频 40 秒 | 减少网络波动造成的停顿 |
+| 音频工作线程 | 最多约 4 秒，启动前约 1.5 秒，耗尽后重新积累约 2.5 秒 | 吸收短时解码延迟 |
+| NAS | 当前短剧的下一集 | 提前完成转码，缩短切集等待 |
+
+预读目标受网络、转码速度和文件格式影响。提前退出可能多用流量。倍速切换时，已经解码的声音会先按原速播放。支持 AudioWorklet 时，播放器按实际送到音频输出的样本校准画面，缓冲耗尽时一起等待。系统打断音频时可点击画面继续。旧浏览器保留兼容音频输出。
+
+## 本地开发和测试
+
+使用 Node.js 22.12 或更新版本。原生运行短剧转码需要安装 FFmpeg。
+
+```sh
+npm ci
+npm run check
+EMBY_URL=http://emby.lan:8096 npm run dev
+```
+
+开发页面默认在 [http://localhost:5173](http://localhost:5173)，API 在本机 8080 端口。原生开发时用环境变量传递配置。未配置 `EMBY_URL` 时仅提供本机免登录片库，请勿对外转发。
+
+`npm run check` 依次运行测试、准备播放资源和构建前端。首次构建会从锁定的 npm 包复制播放器分块，从固定的 libmedia 提交下载并校验 WASM。后续构建可复用校验通过的本地文件。升级播放器时请回归测试音频中断、拖动、倍速和连播，并检查页面全程没有创建 video 元素。
+
+## 许可
+
+本项目代码按 [GNU GPL 第 3 版](LICENSE) 发布，标识为 `GPL-3.0-only`。第三方组件、独立服务及媒体内容各自适用原有条款，详见 [第三方说明](THIRD_PARTY.md)。

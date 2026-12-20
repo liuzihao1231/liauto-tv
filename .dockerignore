@@ -1,0 +1,10 @@
+*
+!package.json
+!package-lock.json
+!server/
+!src/
+!scripts/
+!index.html
+!vite.config.js
+!LICENSE
+!THIRD_PARTY.md

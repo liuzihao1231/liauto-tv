@@ -1,0 +1,13 @@
+# 第三方说明
+
+本仓库包含播放器的应用源码、配置、测试和构建脚本。运行时依赖和可选服务由部署者自行获取。
+
+| 组件 | 用途及来源 |
+| --- | --- |
+| [libmedia v1.3.0](https://github.com/zhaohappy/libmedia/tree/18a7333e3e0da8e47945b85a08cb10e58b9f8b0a) | 播放器与解码资源。Copyright © 2024–present Gaoxing Zhao。[LGPL-3.0-or-later](https://github.com/zhaohappy/libmedia/blob/v1.3.0/COPYING.LGPLv3)。WASM 的文件清单及校验值见 [libmedia.sha256](scripts/libmedia.sha256)。 |
+| [React](https://github.com/facebook/react)、[Vite](https://github.com/vitejs/vite)、[Fastify](https://github.com/fastify/fastify) | 界面、构建和 HTTP 服务。各 npm 包版本、来源和许可信息见 [package-lock.json](package-lock.json)。 |
+| [FFmpeg](https://ffmpeg.org/) | 容器构建时由 Debian 包管理器安装，用于转码。许可取决于实际构建配置，可在容器内查看 `ffmpeg -L`。 |
+| [Emby](https://emby.media/) | 部署者提供的独立媒体服务。 |
+| [短剧猫 v0.9.11](https://github.com/kiroswu/hongguo-shortdramabox/releases/tag/v0.9.11) | 可选的独立服务。下载脚本获取上游发布的 Linux x86_64 程序。请遵守[上游说明](https://github.com/kiroswu/hongguo-shortdramabox#readme)中的非商业用途限制。 |
+
+播放器与可选服务通过 HTTP 通信。仓库不提供第三方服务的二进制程序、媒体授权或商标授权。若另行分发包含依赖的构建产物或镜像，请一并审查所含组件的许可和源码提供要求。
