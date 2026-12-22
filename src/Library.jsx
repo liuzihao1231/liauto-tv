@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { formatTime } from "./formatTime";
 import { api } from "./api";
 export function Brand() {
   return (
@@ -40,7 +41,9 @@ function Poster({ item, open }) {
   const [broken, setBroken] = useState(false);
   const percent = item.duration ? Math.min(100, (item.position / item.duration) * 100) : 0;
   const detail = item.drama
-    ? "共 " + item.count + " 集"
+    ? item.folder
+      ? "共 " + item.count + " 集"
+      : "第 " + item.number + " 集 · " + (item.position ? "看到 " + formatTime(item.position) : "从头播放")
     : item.type === "Episode"
       ? "第 " + (item.season ?? 1) + " 季 · 第 " + item.number + " 集"
       : [types[item.type], item.year, item.duration ? Math.ceil(item.duration / 60000) + " 分钟" : null]
@@ -54,6 +57,7 @@ function Poster({ item, open }) {
         ) : (
           <span>{item.name}</span>
         )}
+        {item.drama && !item.folder && <small>红果短剧</small>}
         {item.played && <small>已看</small>}
         {percent > 0 && (
           <div className="progress">
@@ -67,13 +71,15 @@ function Poster({ item, open }) {
   );
 }
 
-export function Library({ session, revision, select, logout }) {
+export function Library({ session, revision, lastSave, select, logout }) {
   const [view, setView] = useState(session.enabled ? "latest" : "local");
   const [trail, setTrail] = useState([]);
   const [term, setTerm] = useState("");
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
   const [items, setItems] = useState([]);
+  const [history, setHistory] = useState([]);
+  const [historyError, setHistoryError] = useState("");
   const [total, setTotal] = useState(0);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -81,6 +87,8 @@ export function Library({ session, revision, select, logout }) {
   const parent = trail.at(-1);
   const local = view === "local";
   const drama = view === "drama";
+  const resume = session.drama && view === "resume" && !parent && !search && offset === 0;
+  const resumed = resume ? history : [];
   const [cursors, setCursors] = useState([""]);
   const [next, setNext] = useState("");
   const resetPages = () => {
@@ -98,10 +106,28 @@ export function Library({ session, revision, select, logout }) {
       search: parent ? "" : search,
     });
     setBusy(true);
+    setItems([]);
+    setTotal(0);
     setError("");
-    api(local ? "/api/videos" : (drama ? "/api/drama/items?" : "/api/emby/items?") + query, undefined, {
-      signal: controller.signal,
-    })
+    setHistoryError("");
+    setHistory([]);
+    const progress = async () => {
+      if (!resume) return;
+      const pending = lastSave.current;
+      const saved = await pending;
+      if (controller.signal.aborted) return;
+      if (lastSave.current === pending) lastSave.current = null;
+      if (saved === false) setHistoryError("上次播放进度未保存");
+      const data = await api("/api/drama/resume", undefined, { signal: controller.signal });
+      if (!controller.signal.aborted) setHistory(data.items);
+    };
+    const library = api(
+      local ? "/api/videos" : (drama ? "/api/drama/items?" : "/api/emby/items?") + query,
+      undefined,
+      {
+        signal: controller.signal,
+      },
+    )
       .then((data) => {
         if (controller.signal.aborted) return;
         if (local) {
@@ -116,12 +142,17 @@ export function Library({ session, revision, select, logout }) {
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setBusy(false);
       });
+    Promise.all([
+      library,
+      progress().catch(() => {
+        if (!controller.signal.aborted) setHistoryError("短剧进度加载失败");
+      }),
+    ]).finally(() => {
+      if (!controller.signal.aborted) setBusy(false);
+    });
     return () => controller.abort();
-  }, [view, parent, search, offset, retry, revision, cursors]);
+  }, [view, parent, search, offset, retry, revision, cursors, resume, lastSave]);
   function navigate(next) {
     setView(next);
     setTerm("");
@@ -175,7 +206,7 @@ export function Library({ session, revision, select, logout }) {
               </button>
             )}
             <h1>{heading}</h1>
-            {!busy && !error && <span>{total} 项</span>}
+            {!busy && !error && <span>{total + resumed.length} 项</span>}
           </div>
           <form
             role="search"
@@ -199,16 +230,17 @@ export function Library({ session, revision, select, logout }) {
             <button>搜索</button>
           </form>
         </header>
-        {busy ? (
-          <p className="notice">正在加载…</p>
-        ) : error ? (
-          <div className="notice" role="alert">
-            {error}{" "}
+        {!busy && (historyError || error) && (
+          <div className="profile" role="alert">
+            {[historyError, error].filter(Boolean).join(" · ")}
             <button className="fullscreen-button" onClick={() => setRetry(retry + 1)}>
               重试
             </button>
           </div>
-        ) : items.length ? (
+        )}
+        {busy ? (
+          <p className="notice">正在加载…</p>
+        ) : items.length || resumed.length ? (
           <>
             {drama && parent ? (
               <div className="episode-grid">
@@ -225,6 +257,9 @@ export function Library({ session, revision, select, logout }) {
               </div>
             ) : (
               <div className="posters">
+                {resumed.map((item) => (
+                  <Poster key={"drama-" + item.series} item={item} open={open} />
+                ))}
                 {items.map((item) => (
                   <Poster key={item.id} item={item} open={open} />
                 ))}
@@ -259,7 +294,7 @@ export function Library({ session, revision, select, logout }) {
               </div>
             )}
           </>
-        ) : (
+        ) : error || historyError ? null : (
           <p className="notice">
             {search
               ? "没有找到匹配的影片"

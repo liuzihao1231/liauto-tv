@@ -1,5 +1,5 @@
 export function neighbor(current, step) {
-  if (!current?.drama) return null;
+  if (!current?.drama || !current.episodes) return null;
   const episodeIndex = current.episodeIndex + step;
   const target = current.episodes[episodeIndex];
   if (!target || target.locked) return null;

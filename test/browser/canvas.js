@@ -74,6 +74,27 @@ async function fixtures(dir) {
       : [{ id: "3", folder: true, drama: true, count: 2, name: "连播测试" }];
     return { items, total: items.length };
   });
+  let history = [];
+  app.get("/api/drama/resume", () => ({ items: history }));
+  app.post("/api/drama/3/:id/progress", (req) => {
+    const { ended, position, duration } = req.body;
+    const number = Number(req.params.id) + Number(ended);
+    history =
+      number > 2
+        ? []
+        : [
+            {
+              series: "3",
+              id: String(number),
+              number,
+              drama: true,
+              name: "连播测试",
+              position: ended ? 0 : position,
+              duration,
+            },
+          ];
+    return { ok: true };
+  });
   app.post("/api/drama/3/:id/prepare", (req) => ({
     ext: "mp4",
     libmediaUrl: "/fixtures/clip.mp4?episode=" + req.params.id,
@@ -81,7 +102,7 @@ async function fixtures(dir) {
   return app;
 }
 
-test("HLS, local MP4 and auto-next render moving Canvas frames without video elements", async (t) => {
+test("HLS, local MP4, short drama resume and auto-next render moving Canvas frames without video elements", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "liauto-tv-"));
   const app = await fixtures(dir).catch(async (error) => {
     await rm(dir, { recursive: true, force: true });
@@ -148,13 +169,32 @@ test("HLS, local MP4 and auto-next render moving Canvas frames without video ele
   await click("红果短剧");
   await page.locator(".poster").filter({ hasText: "连播测试" }).click();
   await click("第 1 集");
+  await start();
+  await checkFrames();
+  await page.getByText("下一集已缓存").waitFor();
+  await page.waitForFunction(() => +document.querySelector("input[type=range]").value >= 3000);
+  await panel.click();
+  await page.getByText(/已暂停/).waitFor();
+  await click("返回片库");
+  await click("继续观看");
+  const card = page.locator(".poster").filter({ hasText: "连播测试" });
+  await card.getByText(/第 1 集 · 看到 0:0[1-5]/).waitFor();
+  await page.locator(".poster").filter({ hasText: "HLS" }).waitFor();
+  assert.equal(await card.locator(".progress").count(), 1);
+  await card.click();
+  await page.getByText("片段1", { exact: true }).waitFor();
   await page.getByLabel("短剧倍速").selectOption("2");
   await start();
   await checkFrames();
+  await page.waitForFunction(() => +document.querySelector("input[type=range]").value >= 3000, null, {
+    timeout: 1000,
+  });
   await page.getByText("片段2", { exact: true }).waitFor();
   await checkFrames();
   await page.getByText(/播放完毕/).waitFor();
   await click("返回片库");
+  await page.getByText("1 项", { exact: true }).waitFor();
+  assert.equal(await card.count(), 0);
   assert.deepEqual(await page.evaluate(() => window.videoChecks), { created: 0, inserted: 0 });
   assert.equal(await page.locator("video").count(), 0);
 });

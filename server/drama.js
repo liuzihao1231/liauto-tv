@@ -1,3 +1,4 @@
+import { dramaHistory } from "./dramaHistory.js";
 import fs from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { execFile } from "node:child_process";
@@ -7,6 +8,13 @@ import { join } from "node:path";
 
 const run = promisify(execFile);
 const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+function cover(url) {
+  return typeof url === "string" &&
+    url.length <= 2048 &&
+    /^https:\/\/[a-z0-9.-]+\.(fqnovelpic|byteimg|fanqienovel)\.com\//i.test(url)
+    ? url
+    : null;
+}
 function number(value) {
   if (typeof value !== "string" || !/^\d{1,24}$/.test(value)) throw fail(400, "剧集编号错误");
   return value;
@@ -15,6 +23,7 @@ function number(value) {
 export function installDrama(app, base) {
   if (!base) return;
   const storage = "/tmp/liauto-drama";
+  const history = dramaHistory();
   const pending = new Map();
   const source = new URL(base);
 
@@ -50,8 +59,9 @@ export function installDrama(app, base) {
       }));
       req.viewer.drama ||= new Map();
       const allowed = req.viewer.drama;
+      allowed.delete(parent);
       if (allowed.size >= 6) allowed.delete(allowed.keys().next().value);
-      allowed.set(parent, new Set(items.filter((x) => !x.locked).map((x) => x.id)));
+      allowed.set(parent, { items, name: d.title, image: cover(d.cover) || req.viewer.covers?.get(parent) });
       return { items, total: items.length };
     }
     if (typeof cursor !== "string" || cursor.length > 2048) throw fail(400, "页码无效");
@@ -69,10 +79,13 @@ export function installDrama(app, base) {
         folder: true,
         drama: true,
         count: d.episodeCount,
-        image: /^https:\/\/[a-z0-9.-]+\.(fqnovelpic|byteimg|fanqienovel)\.com\//i.test(d.cover)
-          ? d.cover
-          : null,
+        image: cover(d.cover),
       });
+    }
+    const covers = (req.viewer.covers ||= new Map());
+    for (const item of items) {
+      covers.set(item.id, item.image);
+      if (covers.size > 200) covers.delete(covers.keys().next().value);
     }
     return { items, total: items.length, cursor: page.hasMore ? page.cursor : "" };
   });
@@ -148,10 +161,49 @@ export function installDrama(app, base) {
       await fs.rm(temp, { force: true });
     }
   }
-  function target(req) {
+  function authorizedEpisode(req) {
     const { series, video } = req.params;
-    if (!req.viewer.drama?.get(number(series))?.has(number(video)))
-      throw fail(403, "请先在片库中打开这部短剧");
+    const show = req.viewer.drama?.get(number(series));
+    number(video);
+    const index = show?.items.findIndex((item) => item.id === video && !item.locked) ?? -1;
+    if (index < 0) throw fail(403, "请先在片库中打开这部短剧");
+    return { show, index };
+  }
+  app.get("/api/drama/resume", async (req) => ({ items: await history.list(req.viewer.uid) }));
+  app.post("/api/drama/:series/:video/progress", { bodyLimit: 1024 }, async (req) => {
+    const { show, index } = authorizedEpisode(req);
+    const { position, duration, ended } = req.body || {};
+    if (
+      !Number.isSafeInteger(position) ||
+      !Number.isSafeInteger(duration) ||
+      position < 0 ||
+      duration <= 0 ||
+      position > duration ||
+      typeof ended !== "boolean"
+    )
+      throw fail(400, "短剧进度无效");
+    const episode = show.items[ended ? index + 1 : index];
+    const { series } = req.params;
+    // Advance on actual playback completion, never on preparation or prefetch.
+    const entry =
+      episode && !episode.locked
+        ? {
+            drama: true,
+            series,
+            id: episode.id,
+            number: episode.number,
+            name: show.name,
+            image: show.image || null,
+            position: ended ? 0 : position,
+            duration: ended ? 0 : duration,
+          }
+        : null;
+    await history.save(req.viewer.uid, series, entry);
+    return { ok: true };
+  });
+  function target(req) {
+    authorizedEpisode(req);
+    const { video } = req.params;
     return join(storage, video + ".mp4");
   }
   app.post("/api/drama/:series/:video/prepare", async (req) => {

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Events } from "@libmedia/avplayer";
 import { CanvasPlayer } from "./CanvasPlayer";
+import { formatTime } from "./formatTime";
 import { playbackClock } from "./playbackClock";
 import "./styles.css";
 import { api } from "./api";
@@ -18,17 +19,19 @@ function savedRate() {
   }
 }
 
-const formatTime = (milliseconds) => {
-  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  return hours > 0
-    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
-    : `${minutes}:${String(seconds).padStart(2, "0")}`;
-};
-
-function LibmediaPlayer({ src, ext, playId, position = 0, onPosition, rate, preLoadTime, autoStart, onStarted, onEnded }) {
+function LibmediaPlayer({
+  src,
+  ext,
+  playId,
+  position = 0,
+  onPosition,
+  rate,
+  preLoadTime,
+  autoStart,
+  onStarted,
+  onEnded,
+  saveDrama,
+}) {
   const containerRef = useRef(null);
   const playerRef = useRef(null);
   const rateRef = useRef(rate);
@@ -58,8 +61,23 @@ function LibmediaPlayer({ src, ext, playId, position = 0, onPosition, rate, preL
     let stopped = false;
     let lastTime = position;
     let lastSent = 0;
+    let jumping = false;
     function report(event) {
-      if (!playId || stopped || !startedRef.current) return;
+      if (stopped || !startedRef.current) return;
+      if (saveDrama) {
+        const duration = Math.round(Number(player.getDuration()));
+        if (!(duration > 0)) return;
+        const time = event === "start" || jumping ? lastTime : Number(player.currentTime);
+        if (!Number.isFinite(time)) return;
+        lastSent = Date.now();
+        saveDrama({
+          position: Math.max(0, Math.min(duration, Math.round(time))),
+          duration,
+          ended: event === "ended",
+        });
+        return;
+      }
+      if (!playId) return;
       lastSent = Date.now();
       if (event === "stop") stopped = true;
       api(
@@ -74,7 +92,11 @@ function LibmediaPlayer({ src, ext, playId, position = 0, onPosition, rate, preL
     }
     const stop = () => report("stop");
     window.addEventListener("pagehide", stop);
-    setCurrentTime(0);
+    const saveHidden = () => {
+      if (document.hidden && saveDrama) report("progress");
+    };
+    document.addEventListener("visibilitychange", saveHidden);
+    setCurrentTime(saveDrama ? position : 0);
     setSeekTime(0);
     setDuration(0);
     setSeeking(false);
@@ -98,11 +120,19 @@ function LibmediaPlayer({ src, ext, playId, position = 0, onPosition, rate, preL
     });
     playerRef.current = player;
 
-    let jumping = false;
     const sample = playbackClock(player);
     const clock = setInterval(() => {
       const active = playing && !startingRef.current && !draggingRef.current && !jumping && !document.hidden;
       const audio = player.outputClock;
+      if (saveDrama && active) {
+        // A prebuffered short clip may emit very few decoder time events.
+        if (audio && !audio.ended) {
+          lastTime = audio.position;
+          setCurrentTime(lastTime);
+          onPosition.current = lastTime;
+        }
+        if (Date.now() - lastSent >= 5000) report("progress");
+      }
       setInterrupted(!!audio?.interrupted);
       setBuffering(audio ? active && !!audio.waiting : sample(performance.now(), active));
     }, 100);
@@ -113,7 +143,8 @@ function LibmediaPlayer({ src, ext, playId, position = 0, onPosition, rate, preL
       player.on(Events.PLAYING, () => setMessage(""));
       player.on(Events.FIRST_VIDEO_RENDERED, () => setMessage(""));
       player.on(Events.TIME, (timestamp) => {
-        if (disposed || draggingRef.current || !startedRef.current) return;
+        if (disposed || draggingRef.current || !startedRef.current || (saveDrama && player.outputClock))
+          return;
         lastTime = Math.max(0, Number(timestamp));
         setCurrentTime(lastTime);
         onPosition.current = lastTime;
@@ -131,7 +162,7 @@ function LibmediaPlayer({ src, ext, playId, position = 0, onPosition, rate, preL
       player.on(Events.ENDED, () => {
         if (disposed || stopped) return;
         lastTime = Number(player.getDuration()) || lastTime;
-        stop();
+        report(saveDrama ? "ended" : "stop");
         stopped = true;
         playing = false;
         if (onEnded?.()) return;
@@ -181,8 +212,10 @@ function LibmediaPlayer({ src, ext, playId, position = 0, onPosition, rate, preL
           const initialRate = rateRef.current;
           await player.play({ ...playOptions, initialRate });
           if (disposed) return;
-          if (position > 0 && position < Number(player.getDuration()) - 2000) {
-            await player.seek(BigInt(Math.round(position)));
+          const duration = Number(player.getDuration());
+          const resumeAt = saveDrama ? Math.min(position, Math.max(0, duration - 500)) : position;
+          if (resumeAt > 0 && (saveDrama || resumeAt < duration - 2000)) {
+            await player.seek(BigInt(Math.round(resumeAt)));
           }
           await player.resume();
           if (disposed) return;
@@ -208,6 +241,7 @@ function LibmediaPlayer({ src, ext, playId, position = 0, onPosition, rate, preL
     return () => {
       stop();
       window.removeEventListener("pagehide", stop);
+      document.removeEventListener("visibilitychange", saveHidden);
       disposed = true;
       clearInterval(clock);
       window.removeEventListener("resize", onResize);
@@ -246,7 +280,9 @@ function LibmediaPlayer({ src, ext, playId, position = 0, onPosition, rate, preL
   return (
     <div ref={containerRef} className="libmedia-player">
       {message || interrupted || buffering ? (
-        <div className="player-message">{message || (interrupted ? "声音已中断，点击继续" : "正在缓冲…")}</div>
+        <div className="player-message">
+          {message || (interrupted ? "声音已中断，点击继续" : "正在缓冲…")}
+        </div>
       ) : null}
       <div className="seek-controls" onClick={(event) => event.stopPropagation()}>
         <span>{formatTime(displayedTime)}</span>
@@ -313,6 +349,8 @@ function App() {
   const stageRef = useRef(null);
   const position = useRef(0);
   const serial = useRef(0);
+  const lastSave = useRef(null);
+  const [saveError, setSaveError] = useState(false);
   const [session, setSession] = useState(null);
   const [selected, setSelected] = useState(null);
   const [playInfo, setPlayInfo] = useState(null);
@@ -338,6 +376,7 @@ function App() {
       .then(setSession)
       .catch(() => setError("播放器连接失败，请刷新重试"));
     const reset = () => {
+      lastSave.current = null;
       close();
       setSession({ enabled: true });
     };
@@ -351,13 +390,23 @@ function App() {
   }, []);
   async function prepare(video, mode = "auto", subtitle, autoStart = false) {
     const request = ++serial.current;
-    const previous = selected?.id === video.id ? position.current : null;
+    const previous = selected?.id === video.id ? position.current : video.drama ? video.position : null;
+    setSaveError(false);
     setBufferStatus("");
     position.current = previous ?? 0;
     setSelected(video);
     setPlayInfo(null);
     setError("");
     try {
+      if (video.drama && !video.episodes) {
+        // Reload the current episode list and permissions, even after a fresh login.
+        const { items } = await api("/api/drama/items?parent=" + encodeURIComponent(video.series));
+        if (request !== serial.current) return;
+        const index = items.findIndex((item) => item.id === video.id);
+        if (index < 0 || items[index].locked) throw new Error("该集已下架或锁定，请重新选集");
+        video = { ...items[index], episodes: items, episodeIndex: index };
+        setSelected(video);
+      }
       const info = video.drama
         ? await buffer.take(video)
         : video.local
@@ -384,9 +433,11 @@ function App() {
         <Library
           session={session}
           revision={revision}
+          lastSave={lastSave}
           select={prepare}
           logout={async () => {
             await api("/api/logout", {});
+            lastSave.current = null;
             setSession({ enabled: true });
           }}
         />
@@ -399,7 +450,9 @@ function App() {
             </button>
             <div className="now-playing">
               <strong>{selected.name}</strong>
-              {selected.drama && bufferStatus && <small role="status">{bufferStatus}</small>}
+              {selected.drama && (saveError || bufferStatus) && (
+                <small role="status">{saveError ? "进度保存失败，请检查网络" : bufferStatus}</small>
+              )}
             </div>
             <div className="playback-controls">
               {selected.drama && (
@@ -488,6 +541,22 @@ function App() {
                 rate={selected.drama ? rate : 1}
                 preLoadTime={selected.drama ? 60 : 40}
                 autoStart={playInfo.autoStart}
+                saveDrama={
+                  selected.drama
+                    ? (progress) => {
+                        const path = "/api/drama/" + selected.series + "/" + selected.id + "/progress";
+                        const saved = api(path, progress, { keepalive: true }).then(
+                          () => true,
+                          () => false,
+                        );
+                        lastSave.current = saved;
+                        saved.then((ok) => {
+                          if (lastSave.current === saved && serial.current === playInfo.request)
+                            setSaveError(!ok);
+                        });
+                      }
+                    : undefined
+                }
                 onStarted={
                   selected.drama
                     ? () => {

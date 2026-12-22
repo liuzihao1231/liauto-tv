@@ -13,7 +13,7 @@ WORKDIR /app
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080 VIDEO_ROOT=/media CACHE_ROOT=/cache TRANSCODED_ROOT=/hls
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /media /cache /hls && chown node:node /cache
+    && mkdir -p /media /cache /hls /app/history && chown node:node /cache /app/history
 COPY package.json LICENSE THIRD_PARTY.md ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
