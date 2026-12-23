@@ -1,3 +1,9 @@
+// Keep the active member in this tab only, never in a shared cookie or localStorage.
+let member = "main";
+export function selectMember(id) {
+  member = id;
+}
+
 export async function api(path, body, options = {}) {
   const response = await fetch(path, {
     cache: "no-store",
@@ -5,10 +11,14 @@ export async function api(path, body, options = {}) {
       ? {}
       : {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         }),
     ...options,
+    headers: {
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(member !== "main" && /^\/api\/(emby|drama)\//.test(path) ? { "X-Liauto-Member": member } : {}),
+      ...options.headers,
+    },
   });
   if (response.status === 401 && path !== "/api/login") window.dispatchEvent(new Event("signedout"));
   if (!response.ok) {

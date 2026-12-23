@@ -1,3 +1,4 @@
+import { Portrait } from "./Family";
 import React, { useEffect, useState } from "react";
 import { formatTime } from "./formatTime";
 import { api } from "./api";
@@ -71,7 +72,7 @@ function Poster({ item, open }) {
   );
 }
 
-export function Library({ session, revision, lastSave, select, logout }) {
+export function Library({ session, revision, lastSave, select, logout, member, switchMember }) {
   const [view, setView] = useState(session.enabled ? "latest" : "local");
   const [trail, setTrail] = useState([]);
   const [term, setTerm] = useState("");
@@ -111,23 +112,25 @@ export function Library({ session, revision, lastSave, select, logout }) {
     setError("");
     setHistoryError("");
     setHistory([]);
-    const progress = async () => {
-      if (!resume) return;
-      const pending = lastSave.current;
-      const saved = await pending;
+    const pending = lastSave.current;
+    const afterSave = Promise.resolve(pending).then((saved) => {
       if (controller.signal.aborted) return;
       if (lastSave.current === pending) lastSave.current = null;
       if (saved === false) setHistoryError("上次播放进度未保存");
+    });
+    const progress = async () => {
+      if (!resume) return;
+      await afterSave;
+      if (controller.signal.aborted) return;
       const data = await api("/api/drama/resume", undefined, { signal: controller.signal });
       if (!controller.signal.aborted) setHistory(data.items);
     };
-    const library = api(
-      local ? "/api/videos" : (drama ? "/api/drama/items?" : "/api/emby/items?") + query,
-      undefined,
-      {
-        signal: controller.signal,
-      },
-    )
+    const library = afterSave
+      .then(() =>
+        api(local ? "/api/videos" : (drama ? "/api/drama/items?" : "/api/emby/items?") + query, undefined, {
+          signal: controller.signal,
+        }),
+      )
       .then((data) => {
         if (controller.signal.aborted) return;
         if (local) {
@@ -186,8 +189,22 @@ export function Library({ session, revision, lastSave, select, logout }) {
         </nav>
         {session.user && (
           <div className="profile">
-            <span>{session.user}</span>
-            <button onClick={() => logout().catch(() => setError("退出失败，请重试"))}>退出</button>
+            {member ? (
+              <button
+                className="switch-member"
+                onClick={switchMember}
+                aria-label={"切换成员，当前是" + member.name}
+              >
+                <Portrait person={member} />
+                <span>{member.name}</span>
+                <b>切换</b>
+              </button>
+            ) : (
+              <>
+                <span>{session.user}</span>
+                <button onClick={() => logout().catch(() => setError("退出失败，请重试"))}>退出</button>
+              </>
+            )}
           </div>
         )}
       </aside>

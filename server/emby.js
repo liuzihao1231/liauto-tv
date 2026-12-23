@@ -1,3 +1,4 @@
+import { installFamily } from "./family.js";
 import { installDrama } from "./drama.js";
 import { randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
@@ -65,6 +66,7 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
   const root = baseUrl?.replace(/\/+$/, "").replace(/\/emby$/i, "") + "/emby";
   const profile = (s) => ({
     enabled: !!baseUrl,
+    family: !!s,
     drama: !!(baseUrl && process.env.DRAMA_URL),
     user: s?.name || null,
     local: !baseUrl || !!s?.local,
@@ -102,12 +104,15 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
       !s.local &&
       !route.startsWith("/api/emby/") &&
       !route.startsWith("/api/drama/") &&
+      route !== "/api/profiles" &&
+      route !== "/api/profiles/:id/avatar" &&
       route !== "/api/logout"
     )
       return reply.code(403).send({ error: "该账号没有本地目录权限" });
   });
   app.get("/api/session", async (req) => profile(req.viewer));
   if (!baseUrl) return;
+  const family = installFamily(app);
   installDrama(app, process.env.DRAMA_URL);
 
   const endpoint = (path, query = {}) => new URL(root + path + "?" + new URLSearchParams(query));
@@ -206,7 +211,9 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     const s = req.viewer;
     const { view, parent, search, start } = req.query;
     const offset = Math.max(0, Math.min(1000000, parseInt(start, 10) || 0));
-    const params = { StartIndex: offset, Limit: 48, EnableUserData: true, ImageTypeLimit: 1 };
+    const records = await family.records(req);
+    const progress = new Map(records?.map((record) => [record.id, record]));
+    const params = { StartIndex: offset, Limit: 48, EnableUserData: !records, ImageTypeLimit: 1 };
     let path = "/Users/" + s.uid + "/Items";
     if (search)
       Object.assign(params, {
@@ -218,6 +225,23 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
       Object.assign(params, { ParentId: id(parent), SortBy: "SortName", SortOrder: "Ascending" });
     else if (view === "libraries") path = "/Users/" + s.uid + "/Views";
     else if (view === "resume") {
+      if (records) {
+        const pending = records.filter((r) => !r.played && r.position > 0);
+        const ids = pending.slice(offset, offset + 48).map((r) => r.id);
+        if (!ids.length) return { items: [], total: pending.length };
+        // Re-fetch visible items using the account's current library permissions.
+        const result = await upstream(
+          s,
+          endpoint(path, { ...params, StartIndex: 0, Ids: ids.join(","), Recursive: true }),
+        );
+        const visible = new Map(result.Items.map((item) => [item.Id, card(item)]));
+        return {
+          items: ids
+            .filter((id) => visible.has(id))
+            .map((id) => ({ ...visible.get(id), ...progress.get(id) })),
+          total: pending.length,
+        };
+      }
       path += "/Resume";
       params.MediaTypes = "Video";
     } else
@@ -228,7 +252,12 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
         SortOrder: "Descending",
       });
     const data = await upstream(s, endpoint(path, params));
-    return { items: data.Items.map(card), total: data.TotalRecordCount ?? data.Items.length };
+    const items = data.Items.map((item) => {
+      const info = card(item);
+      if (!records) return info;
+      return { ...info, position: 0, played: false, ...progress.get(info.id) };
+    });
+    return { items, total: data.TotalRecordCount ?? items.length };
   });
 
   async function relay(req, reply, url) {
@@ -307,7 +336,15 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     const subtitle = subtitles.find((t) => t.index === choice)?.index ?? -1;
     // Encode the chosen track into the video so PGS and styled ASS work on Canvas as well.
     const direct = subtitle < 0 && (req.body?.mode === "direct" || (req.body?.mode !== "hls" && compatible));
-    const play = { key: key(), item: id(item.Id), source: id(source.Id || item.Id), subtitle, direct };
+    const records = await family.records(req);
+    const play = {
+      member: req.member,
+      key: key(),
+      item: id(item.Id),
+      source: id(source.Id || item.Id),
+      subtitle,
+      direct,
+    };
     if (s.plays.size >= 4) s.plays.delete(s.plays.keys().next().value);
     s.plays.set(play.key, play);
     const ext = direct ? (source.Container || "mp4").split(",")[0] : "m3u8";
@@ -317,7 +354,7 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
       subtitle,
       ext,
       mode: direct ? "direct" : "hls",
-      position: card(item).position,
+      position: records ? (records.find((r) => r.id === item.Id)?.position ?? 0) : card(item).position,
       libmediaUrl: "/api/emby/play/" + play.key + (direct ? "/file" : "/index.m3u8"),
     };
   });
@@ -367,13 +404,19 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
   });
   app.post("/api/emby/play/:play/report", async (req) => {
     const p = current(req);
-    const { event, position, paused } = req.body;
+    if (req.member !== p.member) throw failure(403, "播放档案已变更");
+    const { event, position, paused, ended } = req.body || {};
     const suffix = new Map([
       ["start", ""],
       ["progress", "/Progress"],
       ["stop", "/Stopped"],
     ]).get(event);
     if (suffix === undefined || !Number.isFinite(position) || position < 0) throw failure(400, "无效进度");
+    if (p.member !== "main") {
+      if (position > Number.MAX_SAFE_INTEGER) throw failure(400, "无效进度");
+      await family.save(req, p.item, position, event === "stop" && ended === true);
+      return { ok: true };
+    }
     const body = {
       ItemId: p.item,
       MediaSourceId: p.source,

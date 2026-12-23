@@ -5,7 +5,8 @@ import { CanvasPlayer } from "./CanvasPlayer";
 import { formatTime } from "./formatTime";
 import { playbackClock } from "./playbackClock";
 import "./styles.css";
-import { api } from "./api";
+import { api, selectMember } from "./api";
+import { Family } from "./Family";
 import { Library, Brand } from "./Library";
 import { episodeBuffer, neighbor } from "./episodes";
 
@@ -30,7 +31,9 @@ function LibmediaPlayer({
   autoStart,
   onStarted,
   onEnded,
-  saveDrama,
+  saveProgress,
+  alignment,
+  align,
 }) {
   const containerRef = useRef(null);
   const playerRef = useRef(null);
@@ -39,6 +42,7 @@ function LibmediaPlayer({
   const readyRef = useRef(false);
   const startedRef = useRef(false);
   const startingRef = useRef(false);
+  const [travel, setTravel] = useState(0);
   const [message, setMessage] = useState("正在准备播放");
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -64,13 +68,13 @@ function LibmediaPlayer({
     let jumping = false;
     function report(event) {
       if (stopped || !startedRef.current) return;
-      if (saveDrama) {
+      if (saveProgress) {
         const duration = Math.round(Number(player.getDuration()));
         if (!(duration > 0)) return;
         const time = event === "start" || jumping ? lastTime : Number(player.currentTime);
         if (!Number.isFinite(time)) return;
         lastSent = Date.now();
-        saveDrama({
+        saveProgress({
           position: Math.max(0, Math.min(duration, Math.round(time))),
           duration,
           ended: event === "ended",
@@ -93,10 +97,10 @@ function LibmediaPlayer({
     const stop = () => report("stop");
     window.addEventListener("pagehide", stop);
     const saveHidden = () => {
-      if (document.hidden && saveDrama) report("progress");
+      if (document.hidden && saveProgress) report("progress");
     };
     document.addEventListener("visibilitychange", saveHidden);
-    setCurrentTime(saveDrama ? position : 0);
+    setCurrentTime(saveProgress ? position : 0);
     setSeekTime(0);
     setDuration(0);
     setSeeking(false);
@@ -124,7 +128,7 @@ function LibmediaPlayer({
     const clock = setInterval(() => {
       const active = playing && !startingRef.current && !draggingRef.current && !jumping && !document.hidden;
       const audio = player.outputClock;
-      if (saveDrama && active) {
+      if (saveProgress && active) {
         // A prebuffered short clip may emit very few decoder time events.
         if (audio && !audio.ended) {
           lastTime = audio.position;
@@ -137,13 +141,23 @@ function LibmediaPlayer({
       setBuffering(audio ? active && !!audio.waiting : sample(performance.now(), active));
     }, 100);
 
+    // The renderer letterboxes inside the canvas. Shift only the rendered surface,
+    // keeping both touch targets and the timeline outside the moving picture.
+    let portraitRatio = 0;
+    function measure() {
+      if (!portraitRatio) return;
+      const gap = (container.clientWidth - container.clientHeight * portraitRatio) / 2;
+      setTravel(gap > 100 ? Math.round(gap - 82) : 0);
+    }
+    const observer = align && typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(container);
     async function boot() {
       player.on(Events.PROGRESS, (payload) => setMessage(`正在缓冲 ${payload?.progress ?? ""}`));
       player.on(Events.LOADED, () => setMessage(autoStart ? "正在接续播放…" : "已加载，点击画面开始播放"));
       player.on(Events.PLAYING, () => setMessage(""));
       player.on(Events.FIRST_VIDEO_RENDERED, () => setMessage(""));
       player.on(Events.TIME, (timestamp) => {
-        if (disposed || draggingRef.current || !startedRef.current || (saveDrama && player.outputClock))
+        if (disposed || draggingRef.current || !startedRef.current || (saveProgress && player.outputClock))
           return;
         lastTime = Math.max(0, Number(timestamp));
         setCurrentTime(lastTime);
@@ -162,7 +176,7 @@ function LibmediaPlayer({
       player.on(Events.ENDED, () => {
         if (disposed || stopped) return;
         lastTime = Number(player.getDuration()) || lastTime;
-        report(saveDrama ? "ended" : "stop");
+        report(saveProgress ? "ended" : "stop");
         stopped = true;
         playing = false;
         if (onEnded?.()) return;
@@ -173,6 +187,16 @@ function LibmediaPlayer({
       setMessage("正在加载视频");
       await player.load(mediaUrl, { ext: ext || "m3u8", isLive: false, maxProbeDuration: 6 });
       if (disposed) return;
+      if (align) {
+        const streams = player.getStreams();
+        const track =
+          streams.find((stream) => stream.id === player.getSelectedVideoStreamId()) ??
+          streams.find((stream) => stream.codecparProxy?.width > 0);
+        const width = track?.codecparProxy?.width,
+          height = track?.codecparProxy?.height;
+        if (width > 0 && height > width) portraitRatio = width / height;
+        measure();
+      }
       setDuration(Number(player.getDuration()));
       readyRef.current = true;
       if (autoStart) await toggle(true);
@@ -183,7 +207,10 @@ function LibmediaPlayer({
       if (!disposed) setMessage(`播放失败：${error.message}`);
     });
 
-    const onResize = () => player.resize(container.clientWidth, container.clientHeight);
+    const onResize = () => {
+      player.resize(container.clientWidth, container.clientHeight);
+      measure();
+    };
     async function toggle(automatic = false) {
       if (disposed || !readyRef.current || startingRef.current) return;
 
@@ -213,8 +240,8 @@ function LibmediaPlayer({
           await player.play({ ...playOptions, initialRate });
           if (disposed) return;
           const duration = Number(player.getDuration());
-          const resumeAt = saveDrama ? Math.min(position, Math.max(0, duration - 500)) : position;
-          if (resumeAt > 0 && (saveDrama || resumeAt < duration - 2000)) {
+          const resumeAt = saveProgress ? Math.min(position, Math.max(0, duration - 500)) : position;
+          if (resumeAt > 0 && (saveProgress || resumeAt < duration - 2000)) {
             await player.seek(BigInt(Math.round(resumeAt)));
           }
           await player.resume();
@@ -233,7 +260,7 @@ function LibmediaPlayer({
       }
     }
     const onClick = (event) => {
-      if (!event.target.closest(".seek-controls")) void toggle();
+      if (!event.target.closest(".seek-controls, .align-picture")) void toggle();
     };
     window.addEventListener("resize", onResize);
     container.addEventListener("click", onClick);
@@ -243,6 +270,7 @@ function LibmediaPlayer({
       window.removeEventListener("pagehide", stop);
       document.removeEventListener("visibilitychange", saveHidden);
       disposed = true;
+      observer?.disconnect();
       clearInterval(clock);
       window.removeEventListener("resize", onResize);
       container.removeEventListener("click", onClick);
@@ -278,7 +306,49 @@ function LibmediaPlayer({
   const displayedTime = draggingRef.current ? seekTime : currentTime;
 
   return (
-    <div ref={containerRef} className="libmedia-player">
+    <div
+      ref={containerRef}
+      className={align ? "libmedia-player drama-player" : "libmedia-player"}
+      style={align ? { "--picture-x": travel * alignment + "px" } : undefined}
+    >
+      {travel > 0 &&
+        [-1, 1].map((direction) => {
+          const active = alignment === direction;
+          const label = direction < 0 ? "靠左" : "靠右";
+          return (
+            <button
+              type="button"
+              key={direction}
+              className={"align-picture " + (direction < 0 ? "left" : "right")}
+              aria-label={active ? "画面居中" : "画面" + label}
+              aria-pressed={active}
+              onClick={() => align(active ? 0 : direction)}
+            >
+              <svg
+                aria-hidden="true"
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                {active ? (
+                  <path d="M2 12h6l-4-4m4 4-4 4m18-4h-6l4-4m-4 4 4 4M12 4v16" />
+                ) : (
+                  <path
+                    transform={direction > 0 ? "translate(24 0) scale(-1 1)" : ""}
+                    d="M4 4v16m16-8H8m5-5-5 5 5 5"
+                  />
+                )}
+              </svg>
+              {active ? "居中" : label}
+            </button>
+          );
+        })}
+
       {message || interrupted || buffering ? (
         <div className="player-message">
           {message || (interrupted ? "声音已中断，点击继续" : "正在缓冲…")}
@@ -345,24 +415,97 @@ function Login({ onLogin }) {
   );
 }
 
+function EpisodePicker({ current, dismiss, play }) {
+  const active = useRef(null);
+  useEffect(() => {
+    active.current?.scrollIntoView({ block: "center" });
+    active.current?.focus({ preventScroll: true });
+    const escape = (event) => {
+      if (event.key === "Escape") dismiss();
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [current.id]);
+  return (
+    <div
+      className="picker-shade"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) dismiss();
+      }}
+    >
+      <section className="picker" role="dialog" aria-label="短剧选集" aria-modal="true">
+        <header>
+          <strong>选集 · 共 {current.episodes.length} 集</strong>
+          <button className="fullscreen-button" onClick={dismiss}>
+            关闭
+          </button>
+        </header>
+        <div className="episode-grid">
+          {current.episodes.map((item, index) => {
+            const selected = item.id === current.id;
+            return (
+              <button
+                className="fullscreen-button"
+                key={item.id}
+                ref={selected ? active : null}
+                aria-current={selected ? "true" : undefined}
+                disabled={item.locked}
+                onClick={() => {
+                  dismiss();
+                  if (!selected) play({ ...item, episodes: current.episodes, episodeIndex: index });
+                }}
+              >
+                第 {item.number} 集{item.locked ? " · 锁定" : ""}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function App() {
   const stageRef = useRef(null);
   const position = useRef(0);
   const serial = useRef(0);
   const lastSave = useRef(null);
   const [saveError, setSaveError] = useState(false);
+  const [member, setMember] = useState(null);
+  const [choosing, setChoosing] = useState(true);
+  function choose(person) {
+    if (member?.id !== person.id) lastSave.current = null;
+    selectMember(person.id);
+    setMember(person);
+    setChoosing(false);
+  }
+  function clearMember() {
+    selectMember("main");
+    setMember(null);
+    setChoosing(true);
+    lastSave.current = null;
+  }
+  async function logout() {
+    await api("/api/logout", {});
+    clearMember();
+    setSession({ enabled: true });
+  }
   const [session, setSession] = useState(null);
   const [selected, setSelected] = useState(null);
   const [playInfo, setPlayInfo] = useState(null);
   const [error, setError] = useState("");
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [picking, setPicking] = useState(false);
+  const [alignment, align] = useState(0);
   const [rate, setRate] = useState(savedRate);
   const [bufferStatus, setBufferStatus] = useState("");
   const [buffer] = useState(() =>
     episodeBuffer((episode) => api("/api/drama/" + episode.series + "/" + episode.id + "/prepare", {})),
   );
   function close() {
+    setPicking(false);
+    align(0);
     serial.current++;
     buffer.clear();
     setBufferStatus("");
@@ -376,7 +519,7 @@ function App() {
       .then(setSession)
       .catch(() => setError("播放器连接失败，请刷新重试"));
     const reset = () => {
-      lastSave.current = null;
+      clearMember();
       close();
       setSession({ enabled: true });
     };
@@ -427,6 +570,22 @@ function App() {
   }
   if (!session) return <main className="login-shell">{error || "正在连接片库…"}</main>;
   if (session.enabled && !session.user) return <Login onLogin={setSession} />;
+  if (session.family && choosing) return <Family current={member?.id} choose={choose} logout={logout} />;
+  const personalEmby = !!playInfo?.playId && member && member.id !== "main";
+  function saveProgress(progress) {
+    const path = selected.drama
+      ? "/api/drama/" + selected.series + "/" + selected.id + "/progress"
+      : "/api/emby/play/" + playInfo.playId + "/report";
+    const body = selected.drama ? progress : { ...progress, event: progress.ended ? "stop" : "progress" };
+    const saved = api(path, body, { keepalive: true }).then(
+      () => true,
+      () => false,
+    );
+    lastSave.current = saved;
+    saved.then((ok) => {
+      if (lastSave.current === saved && serial.current === playInfo.request) setSaveError(!ok);
+    });
+  }
   return (
     <>
       <div hidden={!!selected}>
@@ -435,10 +594,12 @@ function App() {
           revision={revision}
           lastSave={lastSave}
           select={prepare}
-          logout={async () => {
-            await api("/api/logout", {});
-            lastSave.current = null;
-            setSession({ enabled: true });
+          logout={logout}
+          member={member}
+          switchMember={() => {
+            setChoosing(true);
+            setSaveError(false);
+            buffer.clear();
           }}
         />
       </div>
@@ -450,7 +611,7 @@ function App() {
             </button>
             <div className="now-playing">
               <strong>{selected.name}</strong>
-              {selected.drama && (saveError || bufferStatus) && (
+              {(saveError || bufferStatus) && (
                 <small role="status">{saveError ? "进度保存失败，请检查网络" : bufferStatus}</small>
               )}
             </div>
@@ -489,6 +650,16 @@ function App() {
                     </button>
                   );
                 })}
+              {selected.drama && (
+                <button
+                  className="fullscreen-button"
+                  disabled={!selected.episodes}
+                  onClick={() => setPicking(true)}
+                  aria-haspopup="dialog"
+                >
+                  选集
+                </button>
+              )}
               {playInfo?.subtitles && (
                 <select
                   aria-label="字幕"
@@ -538,25 +709,12 @@ function App() {
                 playId={playInfo.playId}
                 position={playInfo.position}
                 onPosition={position}
+                alignment={alignment}
+                align={selected.drama ? align : undefined}
                 rate={selected.drama ? rate : 1}
                 preLoadTime={selected.drama ? 60 : 40}
                 autoStart={playInfo.autoStart}
-                saveDrama={
-                  selected.drama
-                    ? (progress) => {
-                        const path = "/api/drama/" + selected.series + "/" + selected.id + "/progress";
-                        const saved = api(path, progress, { keepalive: true }).then(
-                          () => true,
-                          () => false,
-                        );
-                        lastSave.current = saved;
-                        saved.then((ok) => {
-                          if (lastSave.current === saved && serial.current === playInfo.request)
-                            setSaveError(!ok);
-                        });
-                      }
-                    : undefined
-                }
+                saveProgress={selected.drama || personalEmby ? saveProgress : undefined}
                 onStarted={
                   selected.drama
                     ? () => {
@@ -582,6 +740,13 @@ function App() {
               </div>
             )}
           </div>
+          {picking && selected.episodes && (
+            <EpisodePicker
+              current={selected}
+              dismiss={() => setPicking(false)}
+              play={(episode) => prepare(episode, "auto", undefined, true)}
+            />
+          )}
         </section>
       )}
     </>

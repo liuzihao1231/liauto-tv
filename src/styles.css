@@ -546,3 +546,244 @@ select,
     margin: 0;
   }
 }
+
+.family {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 34px 20px;
+  text-align: center;
+  background: radial-gradient(ellipse at 50% 0%, #1c3030, transparent 66%), #101214;
+}
+.family h1 {
+  font-size: clamp(26px, 3.6vw, 40px);
+}
+.family p {
+  margin: 12px 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+.family section {
+  width: min(100%, 720px);
+  min-width: 0;
+}
+.members {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 18px clamp(16px, 3vw, 32px);
+  margin: 38px auto 24px;
+}
+.member {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  width: clamp(96px, 15vw, 132px);
+  font-size: 17px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.avatar,
+.add-face {
+  aspect-ratio: 1;
+  display: block;
+  width: 100%;
+  border-radius: 28%;
+}
+.member strong {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.member small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.add-face {
+  display: grid;
+  place-items: center;
+  font-size: 46px;
+  background: #202a2d;
+  color: var(--accent);
+  border: 2px dashed #527670;
+}
+.member:hover .avatar,
+.member:hover .add-face,
+.member[aria-current] .avatar,
+.face-options [aria-pressed="true"] .avatar {
+  outline: 3px solid var(--accent);
+  outline-offset: 4px;
+}
+.family footer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 20px;
+  color: var(--muted);
+}
+.member-form {
+  width: min(100%, 420px);
+  min-width: 0;
+}
+.member-form input {
+  width: 100%;
+  margin: 24px 0 12px;
+}
+.member-form footer {
+  margin-top: 24px;
+}
+.member-form .primary {
+  width: auto;
+  margin: 0;
+  padding: 0 28px;
+}
+.face-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+  margin: 16px 4px 28px;
+}
+.face-options button {
+  padding: 0;
+}
+.profile .switch-member {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+}
+.switch-member .avatar {
+  width: 36px;
+  flex: none;
+}
+.switch-member span {
+  color: #edf2f7;
+  font-weight: 600;
+}
+.switch-member b {
+  color: var(--accent);
+  margin-left: auto;
+  flex: none;
+  font-weight: 500;
+}
+@media (max-width: 480px) {
+  .family {
+    padding: 24px 16px;
+  }
+  .members {
+    max-width: 300px;
+    gap: 20px 26px;
+  }
+  .member {
+    width: 108px;
+  }
+  .switch-member .avatar {
+    width: 30px;
+  }
+  .profile .switch-member {
+    gap: 5px;
+  }
+}
+
+.stage {
+  position: relative;
+}
+.drama-player canvas {
+  transform: translateX(var(--picture-x, 0px));
+}
+.align-picture {
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 5px;
+  border: 1px solid #384044;
+  border-radius: 16px;
+  background: #161b1d;
+  color: #d2dcdf;
+  font-size: 14px;
+  width: 58px;
+  height: 74px;
+  touch-action: manipulation;
+}
+.align-picture.left {
+  left: 12px;
+}
+.align-picture.right {
+  right: 12px;
+}
+.align-picture[aria-pressed="true"] {
+  color: var(--accent);
+  background: #1a3530;
+  border-color: #527670;
+}
+.picker-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: #0009;
+  display: flex;
+  justify-content: flex-end;
+}
+.picker {
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: #14191d;
+  padding: 18px;
+}
+.picker header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 18px;
+  font-size: 18px;
+}
+.picker .episode-grid {
+  overflow: auto;
+  padding: 5px;
+  overscroll-behavior: contain;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+}
+.picker .episode-grid button {
+  min-height: 54px;
+  padding: 0 5px;
+}
+.picker [aria-current] {
+  background: var(--accent);
+  color: #10261e;
+  font-weight: 700;
+}
+@media (max-width: 400px) {
+  .stage-toolbar .playback-controls {
+    width: 100%;
+    order: 4;
+    justify-content: space-between;
+  }
+  .stage-toolbar .now-playing {
+    flex: 1 1 0;
+  }
+}
+
+img.avatar {
+  object-fit: cover;
+}
+.members .member img.avatar {
+  border-radius: 22%;
+}
+@media (max-width: 480px) {
+  .members:has(.member:nth-child(3):last-child) {
+    max-width: 100%;
+    gap: 12px;
+  }
+  .members:has(.member:nth-child(3):last-child) .member {
+    width: calc((100% - 24px) / 3);
+    font-size: 15px;
+  }
+}

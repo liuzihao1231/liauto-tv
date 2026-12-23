@@ -169,7 +169,7 @@ export function installDrama(app, base) {
     if (index < 0) throw fail(403, "请先在片库中打开这部短剧");
     return { show, index };
   }
-  app.get("/api/drama/resume", async (req) => ({ items: await history.list(req.viewer.uid) }));
+  app.get("/api/drama/resume", async (req) => ({ items: await history.list(req.historyKey) }));
   app.post("/api/drama/:series/:video/progress", { bodyLimit: 1024 }, async (req) => {
     const { show, index } = authorizedEpisode(req);
     const { position, duration, ended } = req.body || {};
@@ -198,7 +198,7 @@ export function installDrama(app, base) {
             duration: ended ? 0 : duration,
           }
         : null;
-    await history.save(req.viewer.uid, series, entry);
+    await history.save(req.historyKey, series, entry);
     return { ok: true };
   });
   function target(req) {

@@ -52,12 +52,37 @@ async function fixtures(dir) {
   );
   ffmpeg("-i", "clip.mp4", "-c", "copy", "-hls_time", "2", "-hls_list_size", "0", "clip.m3u8");
 
+  ffmpeg(
+    "-i",
+    "clip.mp4",
+    "-vf",
+    "transpose=1",
+    "-c:v",
+    "libx264",
+    "-g",
+    "24",
+    "-c:a",
+    "copy",
+    "-movflags",
+    "+faststart",
+    "portrait.mp4",
+  );
   const app = Fastify();
   await app.register(fastifyStatic, { root: resolve("dist"), wildcard: false });
   await app.register(fastifyStatic, { root: dir, prefix: "/fixtures/", decorateReply: false });
   const media = (ext) => ({ ext, libmediaUrl: "/fixtures/clip." + ext });
-  app.get("/api/session", () => ({ enabled: true, user: "demo", local: true, drama: true }));
-  app.get("/api/emby/items", () => ({ items: [{ id: "1", name: "HLS" }], total: 1 }));
+  app.get("/api/session", () => ({ enabled: true, user: "demo", local: true, drama: true, family: true }));
+  const profiles = [{ id: "main", name: "主档案", avatar: 0 }];
+  app.get("/api/profiles", () => ({ items: profiles }));
+  app.post("/api/profiles", (req) => {
+    const member = { id: "guest", ...req.body };
+    profiles.push(member);
+    return { items: profiles, member };
+  });
+  app.get("/api/emby/items", (req) => ({
+    items: [{ id: "1", name: req.headers["x-liauto-member"] === "guest" ? "家庭片库" : "HLS" }],
+    total: 1,
+  }));
   app.post("/api/emby/prepare/1", () => ({ ...media("m3u8"), playId: "demo", mode: "hls" }));
   app.post("/api/emby/play/demo/report", () => ({}));
   app.get("/api/videos", () => [{ id: "2", name: "MP4", path: "clip.mp4" }]);
@@ -97,7 +122,7 @@ async function fixtures(dir) {
   });
   app.post("/api/drama/3/:id/prepare", (req) => ({
     ext: "mp4",
-    libmediaUrl: "/fixtures/clip.mp4?episode=" + req.params.id,
+    libmediaUrl: "/fixtures/portrait.mp4?episode=" + req.params.id,
   }));
   return app;
 }
@@ -150,6 +175,24 @@ test("HLS, local MP4, short drama resume and auto-next render moving Canvas fram
     assert.deepEqual(await page.evaluate(() => window.videoChecks), { created: 0, inserted: 0 });
   }
 
+  await click("添加成员");
+  await page.getByLabel("昵称").fill("小熊");
+  await click("白兔");
+  await click("创建并进入");
+  await page.locator(".poster").filter({ hasText: "家庭片库" }).click();
+  const saved = page.waitForRequest(
+    (req) =>
+      req.url().endsWith("/api/emby/play/demo/report") &&
+      req.headers()["x-liauto-member"] === "guest" &&
+      req.postDataJSON().position > 0,
+  );
+  await start();
+  await checkFrames();
+  await page.waitForFunction(() => +document.querySelector("input[type=range]").value >= 1000);
+  await click("返回片库");
+  await saved;
+  await click("切换成员，当前是小熊");
+  await click("主档案");
   await page.locator(".poster").filter({ hasText: "HLS" }).click();
   await start();
   await checkFrames();
@@ -172,29 +215,55 @@ test("HLS, local MP4, short drama resume and auto-next render moving Canvas fram
   await start();
   await checkFrames();
   await page.getByText("下一集已缓存").waitFor();
+  const canvasX = async () => (await panel.locator("canvas").boundingBox()).x;
+  const center = await canvasX();
+  await click("画面靠左");
+  assert.ok((await canvasX()) < center - 80);
+  await click("画面靠右");
+  assert.ok((await canvasX()) > center + 80);
+  await click("画面居中");
+  assert.equal(await canvasX(), center);
   await page.waitForFunction(() => +document.querySelector("input[type=range]").value >= 3000);
   await panel.click();
   await page.getByText(/已暂停/).waitFor();
   await click("返回片库");
+  const resumed = page.waitForResponse((r) => r.url().endsWith("/api/drama/resume"));
   await click("继续观看");
+  const [checkpoint] = (await (await resumed).json()).items;
+  assert.ok(checkpoint.position >= 2000);
   const card = page.locator(".poster").filter({ hasText: "连播测试" });
   await card.getByText(/第 1 集 · 看到 0:0[1-5]/).waitFor();
   await page.locator(".poster").filter({ hasText: "HLS" }).waitFor();
   assert.equal(await card.locator(".progress").count(), 1);
   await card.click();
   await page.getByText("片段1", { exact: true }).waitFor();
+  await click("选集");
+  const picker = page.getByRole("dialog", { name: "短剧选集" });
+  assert.equal(await picker.locator('[aria-current="true"]').innerText(), "第 1 集");
+  await picker.getByRole("button", { name: "关闭" }).click();
   await page.getByLabel("短剧倍速").selectOption("2");
+  // Verify the restored position directly, even on machines that render the first frames slowly.
+  const restarted = page.waitForRequest((r) => r.url().endsWith("/api/drama/3/1/progress"));
   await start();
+  assert.equal((await restarted).postDataJSON().position, checkpoint.position);
   await checkFrames();
-  await page.waitForFunction(() => +document.querySelector("input[type=range]").value >= 3000, null, {
-    timeout: 1000,
-  });
   await page.getByText("片段2", { exact: true }).waitFor();
   await checkFrames();
   await page.getByText(/播放完毕/).waitFor();
   await click("返回片库");
   await page.getByText("1 项", { exact: true }).waitFor();
   assert.equal(await card.count(), 0);
+  await click("红果短剧");
+  await page.locator(".poster").filter({ hasText: "连播测试" }).click();
+  await click("第 1 集");
+  await page.getByText(/已加载/).waitFor();
+  await click("画面靠右");
+  await click("选集");
+  await picker.getByRole("button", { name: "第 2 集" }).click();
+  await page.getByText("片段2", { exact: true }).waitFor();
+  await checkFrames();
+  assert.ok((await canvasX()) > center + 80);
+  await click("返回片库");
   assert.deepEqual(await page.evaluate(() => window.videoChecks), { created: 0, inserted: 0 });
   assert.equal(await page.locator("video").count(), 0);
 });
