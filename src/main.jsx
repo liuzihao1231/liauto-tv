@@ -385,7 +385,14 @@ function Login({ onLogin }) {
     setError("");
     const data = new FormData(event.currentTarget);
     try {
-      onLogin(await api("/api/login", Object.fromEntries(data)));
+      await api("/api/login", {
+        username: data.get("username"),
+        password: data.get("password"),
+        remember: data.has("remember"),
+      });
+      const session = await api("/api/session");
+      if (!session.user) throw new Error("浏览器未保留登录信息，请允许本站使用 Cookie");
+      onLogin(session);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -405,6 +412,12 @@ function Login({ onLogin }) {
         <label>
           密码
           <input name="password" type="password" required autoComplete="current-password" />
+        </label>
+        <label className="remember-device">
+          <input type="checkbox" name="remember" />
+          <span>
+            记住这台设备<small>90 天内免登录，仅在信任的设备上勾选</small>
+          </span>
         </label>
         {error && <p role="alert">{error}</p>}
         <button className="primary" disabled={busy}>
@@ -568,7 +581,21 @@ function App() {
     void prepare(episode, "auto", undefined, true);
     return true;
   }
-  if (!session) return <main className="login-shell">{error || "正在连接片库…"}</main>;
+  if (!session)
+    return (
+      <main className="login-shell">
+        {error ? (
+          <div className="login">
+            <p role="alert">{error}</p>
+            <button className="primary" onClick={() => window.location.reload()}>
+              重新连接
+            </button>
+          </div>
+        ) : (
+          "正在连接片库…"
+        )}
+      </main>
+    );
   if (session.enabled && !session.user) return <Login onLogin={setSession} />;
   if (session.family && choosing) return <Family current={member?.id} choose={choose} logout={logout} />;
   const personalEmby = !!playInfo?.playId && member && member.id !== "main";

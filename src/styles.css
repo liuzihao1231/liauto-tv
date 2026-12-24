@@ -787,3 +787,42 @@ img.avatar {
     font-size: 15px;
   }
 }
+
+.login .remember-device {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  min-height: 48px;
+  margin: 12px 0;
+}
+.remember-device input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.remember-device small {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+@media (max-height: 620px) {
+  .login h1 {
+    margin-top: 18px;
+    font-size: 24px;
+  }
+  .login p {
+    margin-bottom: 12px;
+  }
+  .login label {
+    margin: 10px 0;
+    gap: 5px;
+  }
+  .login .primary {
+    margin-top: 0;
+  }
+}

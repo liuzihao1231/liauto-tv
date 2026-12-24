@@ -1,3 +1,4 @@
+import { rememberedDevices, rememberSeconds } from "./remember.js";
 import { installFamily } from "./family.js";
 import { installDrama } from "./drama.js";
 import { randomBytes } from "node:crypto";
@@ -64,6 +65,11 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
   const sessions = new Map();
   const attempts = new Map();
   const root = baseUrl?.replace(/\/+$/, "").replace(/\/emby$/i, "") + "/emby";
+  const devices = rememberedDevices(root);
+  const restoring = new Map();
+  const sessionId = (req) =>
+    req.headers.cookie?.match(/(?:^|;\s*)liauto_session=([a-f0-9]{32}(?:[a-f0-9]{32})?)(?:;|$)/)?.[1];
+  const clearCookie = "liauto_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0";
   const profile = (s) => ({
     enabled: !!baseUrl,
     family: !!s,
@@ -76,6 +82,14 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     for (const [k, v] of attempts) if (v.until <= Date.now()) attempts.delete(k);
   };
   const timer = setInterval(expire, 60000);
+  if (baseUrl) {
+    const cleanup = setInterval(
+      () => devices.prune().catch(() => app.log.warn("无法清理过期设备")),
+      86400000,
+    );
+    cleanup.unref();
+    app.addHook("onClose", async () => clearInterval(cleanup));
+  }
   timer.unref();
   app.addHook("onClose", async () => clearInterval(timer));
   app.decorateRequest("viewer", null);
@@ -88,9 +102,6 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     if (!/^\/(api|hls|cache)\//.test(route)) return;
     reply.header("Cache-Control", "private, no-store");
     if (!baseUrl) return;
-    const sid = req.headers.cookie?.match(/(?:^|;\s*)liauto_session=([a-f0-9]{32})(?:;|$)/)?.[1];
-    const s = sessions.get(sid);
-    if (s?.expires > Date.now()) req.viewer = s;
     if (
       req.method === "POST" &&
       (["cross-site", "same-site"].includes(req.headers["sec-fetch-site"]) ||
@@ -98,15 +109,32 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     ) {
       return reply.code(403).send({ error: "请从本站提交" });
     }
-    if (["/api/session", "/api/login", "/api/health"].includes(route)) return;
+    if (route === "/api/health") return;
+    if (route === "/api/login" || route === "/api/logout") return;
+    const sid = sessionId(req);
+    let s = sessions.get(sid);
+    if (s && s.expires <= Date.now()) {
+      sessions.delete(sid);
+      s = null;
+    }
+    if (sid?.length === 64 && (!s || Date.now() - s.checked >= 3600000)) {
+      if (!restoring.has(sid))
+        restoring.set(
+          sid,
+          restore(sid, s).finally(() => restoring.delete(sid)),
+        );
+      s = await restoring.get(sid);
+    }
+    if (s) req.viewer = s;
+    else if (sid && route === "/api/session") reply.header("Set-Cookie", clearCookie);
+    if (route === "/api/session") return;
     if (!req.viewer) return reply.code(401).send({ error: "请重新登录 Emby" });
     if (
       !s.local &&
       !route.startsWith("/api/emby/") &&
       !route.startsWith("/api/drama/") &&
       route !== "/api/profiles" &&
-      route !== "/api/profiles/:id/avatar" &&
-      route !== "/api/logout"
+      route !== "/api/profiles/:id/avatar"
     )
       return reply.code(403).send({ error: "该账号没有本地目录权限" });
   });
@@ -140,7 +168,7 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     } catch {
       throw failure(502, "无法连接 Emby，请稍后重试");
     }
-    if (res.status === 401) sessions.delete(s.sid);
+    if (res.status === 401 && s.token && sessions.has(s.sid)) await forget(s.sid);
     if (!res.ok) {
       await res.body?.cancel();
       if (!s.token && res.status < 500) throw failure(401, "账号或密码错误，或账号被限制");
@@ -158,6 +186,53 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     }
   }
 
+  function cache(s) {
+    if (!sessions.has(s.sid) && sessions.size >= 128) sessions.delete(sessions.keys().next().value);
+    sessions.set(s.sid, s);
+  }
+  async function forget(sid) {
+    if (!sid) return;
+    sessions.delete(sid);
+    await devices.forget(sid);
+  }
+  function applyPolicy(s, user) {
+    if (
+      !user ||
+      user.Id !== s.uid ||
+      user.Policy?.IsDisabled ||
+      (process.env.REQUIRE_REMOTE_ACCESS === "true" && user.Policy?.EnableRemoteAccess === false)
+    )
+      throw failure(403, "账号已停用或未获远程访问权限");
+    s.name = user.Name;
+    s.local =
+      !!user.Policy?.IsAdministrator ||
+      (process.env.LOCAL_USERS || "")
+        .split(",")
+        .map((x) => x.trim())
+        .includes(s.name);
+    s.checked = Date.now();
+  }
+  async function restore(sid, current) {
+    const grant = await devices.load(sid);
+    if (!grant) {
+      sessions.delete(sid);
+      return null;
+    }
+    const s = current || { ...grant, sid, plays: new Map() };
+    try {
+      const user = await upstream(s, endpoint("/Users/" + id(s.uid)));
+      applyPolicy(s, user);
+    } catch (err) {
+      if (![401, 403, 404].includes(err.statusCode)) throw err;
+      await forget(sid);
+      return null;
+    }
+    // Logout may have removed the grant while the validation request was in flight.
+    if (!(await devices.load(sid))) return null;
+    cache(s);
+    return s;
+  }
+
   app.post("/api/login", { bodyLimit: 4096 }, async (req, reply) => {
     const { username, password } = req.body || {};
     if (typeof username !== "string" || !username.trim() || typeof password !== "string" || !password)
@@ -166,44 +241,50 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     const rate = attempts.get(req.ip) || { count: 0, until: Date.now() + 60000 };
     attempts.set(req.ip, rate);
     if (++rate.count > 8) throw failure(429, "尝试次数过多，请一分钟后重试");
-    const s = { sid: key(), device: key(), expires: Date.now() + lifetime * 1000, plays: new Map() };
+    const remember = req.body.remember === true;
+    const s = {
+      sid: remember ? randomBytes(32).toString("hex") : key(),
+      device: key(),
+      expires: Date.now() + (remember ? rememberSeconds : lifetime) * 1000,
+      plays: new Map(),
+    };
     const data = await upstream(s, endpoint("/Users/AuthenticateByName"), {
       body: { Username: username.trim(), Pw: password },
     });
     if (!data?.AccessToken || !data.User?.Id) throw failure(401, "登录失败");
     s.token = data.AccessToken;
     s.uid = id(data.User.Id);
-    s.name = data.User.Name;
-    // A local reverse proxy can make external callers appear local to Emby.
-    if (process.env.REQUIRE_REMOTE_ACCESS === "true" && data.User.Policy?.EnableRemoteAccess === false) {
+    try {
+      applyPolicy(s, data.User);
+      await forget(sessionId(req));
+      if (remember) await devices.save(s);
+    } catch (err) {
       await upstream(s, endpoint("/Sessions/Logout"), { body: {} }).catch(() => {});
-      throw failure(403, "该 Emby 账号未获远程访问权限");
+      if (err.statusCode === 403) throw err;
+      throw failure(503, "无法保存登录，请取消勾选“记住这台设备”后重试");
     }
-    s.local =
-      !!data.User.Policy?.IsAdministrator ||
-      (process.env.LOCAL_USERS || "")
-        .split(",")
-        .map((x) => x.trim())
-        .includes(s.name);
-    if (req.viewer) sessions.delete(req.viewer.sid);
-    if (sessions.size >= 128) sessions.delete(sessions.keys().next().value);
-    sessions.set(s.sid, s);
-    const secure = req.headers["x-forwarded-proto"] === "https" || req.headers.origin?.startsWith("https://");
+    cache(s);
+    const secure =
+      req.protocol === "https" ||
+      req.headers["x-forwarded-proto"] === "https" ||
+      req.headers.origin?.startsWith("https://");
     reply.header(
       "Set-Cookie",
       "liauto_session=" +
         s.sid +
-        "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
-        lifetime +
+        "; Path=/; HttpOnly; SameSite=Strict" +
+        (remember ? "; Max-Age=" + rememberSeconds : "") +
         (secure ? "; Secure" : ""),
     );
     return profile(s);
   });
   app.post("/api/logout", async (req, reply) => {
-    const s = req.viewer;
-    sessions.delete(s.sid);
-    reply.header("Set-Cookie", "liauto_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
-    await upstream(s, endpoint("/Sessions/Logout"), { body: {} }).catch(() => {});
+    // Local sign-out works even after a restart or during an Emby outage.
+    const sid = sessionId(req);
+    const s = sessions.get(sid);
+    reply.header("Set-Cookie", clearCookie);
+    await forget(sid);
+    if (s) await upstream(s, endpoint("/Sessions/Logout"), { body: {} }).catch(() => {});
     return { ok: true };
   });
 
