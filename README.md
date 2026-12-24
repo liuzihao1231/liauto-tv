@@ -84,6 +84,25 @@ docker compose ps
 
 浏览器通过 HttpOnly Cookie 保存随机凭据。播放器只将加密后的 Emby 授权信息保存到 `drama_history` 卷内的 `sessions` 目录，不保存密码。恢复登录时会重新向 Emby 验证账号和权限。未勾选时使用临时会话，重启播放器后失效。
 
+### 微信扫码登录（可选）
+
+先将播放器部署到车机与手机都能打开的 HTTPS 域名。扫码默认关闭，管理员可在部署目录用 Bash 执行以下命令。设置一个独立的家庭密码（12 至 256 位），不要复用 Emby 或管理后台密码。
+
+```bash
+read -r -s -p '设置家庭密码 ' household_password
+printf '\n'
+printf '%s' "$household_password" | docker compose exec -T player node server/household.js && docker compose restart player
+unset household_password
+```
+
+1. 在车机上打开登录页，使用微信扫一扫，确认手机与车机显示相同的四位数字。只扫描自己面前的车机，不要扫转发的截图。二维码在本地生成，三分钟内有效，只能用一次。
+2. 在手机上输入家庭密码。第一次还需关联已有的 Emby 账号，建议使用仅有必要片库权限的账号。后续扫码只填家庭密码，车机自动进入头像选择。微信仅用于打开网页，无需微信账号授权。
+3. 每台车机可独立退出。清除 Cookie 后可重新扫码，浏览器需在当前会话允许 Cookie。手机不会获得车机的登录凭据。
+
+家庭密码通过 scrypt 派生密钥，Emby 授权用 AES-256-GCM 加密保存在私有卷的 `sessions/household.json`。所有知道家庭密码的人都能使用关联账号在播放器内的权限。若授权被撤销，需重新关联原账号。重新执行设置命令会清除关联，已登录的设备仍可能有效。如需立即取消所有扫码设备的访问，请同时在 Emby 撤销对应授权。配对请求保存在内存中，反向代理需将同一轮请求转给同一个播放器进程。
+
+### 部署参数
+
 | 配置项 | 用途 | 默认值 |
 | --- | --- | --- |
 | `EMBY_URL` | Emby 服务地址，Compose 启动时必填 | 空 |

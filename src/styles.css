@@ -826,3 +826,80 @@ img.avatar {
     margin-top: 0;
   }
 }
+
+.pair-panel {
+  display: flex;
+  align-items: center;
+  gap: clamp(32px, 6vw, 84px);
+  width: min(720px, 100%);
+  justify-content: center;
+}
+.pair-qr {
+  display: grid;
+  place-content: center;
+  width: min(264px, 70vw);
+  aspect-ratio: 1;
+  flex: none;
+  text-align: center;
+  overflow: hidden;
+  border-radius: 16px;
+  color: var(--muted);
+  background: #181e21;
+}
+.pair-qr svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.pair-qr p {
+  padding: 12px;
+}
+.pair-qr button {
+  width: 160px;
+  justify-self: center;
+}
+.pair-panel .login h1,
+.phone-login h1 {
+  margin: 28px 0 12px;
+}
+.pair-panel .login p,
+.phone-login p {
+  line-height: 1.6;
+  margin: 12px 0 20px;
+}
+.pair-match {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 15px;
+}
+.pair-match strong {
+  font-size: 30px;
+  color: var(--accent);
+  letter-spacing: 0.1em;
+  font-variant-numeric: tabular-nums;
+}
+.pair-match small {
+  font-variant-numeric: tabular-nums;
+}
+.login-switch {
+  color: var(--accent);
+  padding: 0;
+  margin-top: 16px;
+}
+.phone-login input {
+  font-size: 16px;
+}
+@media (max-width: 670px) {
+  .pair-panel {
+    flex-direction: column;
+    gap: 24px;
+  }
+  .pair-panel .login {
+    width: min(290px, 100%);
+  }
+  .pair-panel .login h1 {
+    margin-top: 16px;
+  }
+}

@@ -20,10 +20,13 @@ export async function api(path, body, options = {}) {
       ...options.headers,
     },
   });
-  if (response.status === 401 && path !== "/api/login") window.dispatchEvent(new Event("signedout"));
+  if (response.status === 401 && path !== "/api/login" && path !== "/api/pair/login")
+    window.dispatchEvent(new Event("signedout"));
   if (!response.ok) {
     const details = await response.json().catch(() => ({}));
-    throw new Error(details.message || details.error || "连接失败，请重试");
+    throw Object.assign(new Error(details.message || details.error || "连接失败，请重试"), {
+      status: response.status,
+    });
   }
   return response.json();
 }

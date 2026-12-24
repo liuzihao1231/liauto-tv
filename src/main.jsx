@@ -6,6 +6,7 @@ import { formatTime } from "./formatTime";
 import { playbackClock } from "./playbackClock";
 import "./styles.css";
 import { api, selectMember } from "./api";
+import { CarLogin } from "./CarLogin";
 import { Family } from "./Family";
 import { Library, Brand } from "./Library";
 import { episodeBuffer, neighbor } from "./episodes";
@@ -375,7 +376,9 @@ function LibmediaPlayer({
   );
 }
 
-function Login({ onLogin }) {
+function Login({ onLogin, pairing }) {
+  const canScan = pairing && window.isSecureContext;
+  const [scan, setScan] = useState(() => window.innerWidth >= 680);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(event) {
@@ -399,9 +402,10 @@ function Login({ onLogin }) {
       setBusy(false);
     }
   }
+  if (canScan && scan) return <CarLogin onLogin={onLogin} manual={() => setScan(false)} />;
   return (
     <main className="login-shell">
-      <form className="login" onSubmit={submit}>
+      <form className="login" method="post" onSubmit={submit}>
         <Brand />
         <h1>登录 Emby</h1>
         <p>使用你的媒体库账号，继续在这里观看。</p>
@@ -423,6 +427,11 @@ function Login({ onLogin }) {
         <button className="primary" disabled={busy}>
           {busy ? "正在登录…" : "进入片库"}
         </button>
+        {canScan && (
+          <button type="button" className="login-switch" disabled={busy} onClick={() => setScan(true)}>
+            微信扫码登录
+          </button>
+        )}
       </form>
     </main>
   );
@@ -501,7 +510,7 @@ function App() {
   async function logout() {
     await api("/api/logout", {});
     clearMember();
-    setSession({ enabled: true });
+    setSession((previous) => ({ enabled: true, pairing: previous?.pairing }));
   }
   const [session, setSession] = useState(null);
   const [selected, setSelected] = useState(null);
@@ -534,7 +543,7 @@ function App() {
     const reset = () => {
       clearMember();
       close();
-      setSession({ enabled: true });
+      setSession((previous) => ({ enabled: true, pairing: previous?.pairing }));
     };
     const fullscreen = () => setIsFullscreen(!!document.fullscreenElement);
     window.addEventListener("signedout", reset);
@@ -596,7 +605,7 @@ function App() {
         )}
       </main>
     );
-  if (session.enabled && !session.user) return <Login onLogin={setSession} />;
+  if (session.enabled && !session.user) return <Login onLogin={setSession} pairing={session.pairing} />;
   if (session.family && choosing) return <Family current={member?.id} choose={choose} logout={logout} />;
   const personalEmby = !!playInfo?.playId && member && member.id !== "main";
   function saveProgress(progress) {

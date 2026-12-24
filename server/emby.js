@@ -1,3 +1,5 @@
+import { household } from "./household.js";
+import { installPairing } from "./pairing.js";
 import { rememberedDevices, rememberSeconds } from "./remember.js";
 import { installFamily } from "./family.js";
 import { installDrama } from "./drama.js";
@@ -66,12 +68,14 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
   const attempts = new Map();
   const root = baseUrl?.replace(/\/+$/, "").replace(/\/emby$/i, "") + "/emby";
   const devices = rememberedDevices(root);
+  const unlock = baseUrl && household(root);
   const restoring = new Map();
   const sessionId = (req) =>
     req.headers.cookie?.match(/(?:^|;\s*)liauto_session=([a-f0-9]{32}(?:[a-f0-9]{32})?)(?:;|$)/)?.[1];
   const clearCookie = "liauto_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0";
   const profile = (s) => ({
     enabled: !!baseUrl,
+    ...(unlock ? { pairing: true } : {}),
     family: !!s,
     drama: !!(baseUrl && process.env.DRAMA_URL),
     user: s?.name || null,
@@ -110,7 +114,7 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
       return reply.code(403).send({ error: "请从本站提交" });
     }
     if (route === "/api/health") return;
-    if (route === "/api/login" || route === "/api/logout") return;
+    if (route === "/api/login" || route === "/api/logout" || route.startsWith("/api/pair/")) return;
     const sid = sessionId(req);
     let s = sessions.get(sid);
     if (s && s.expires <= Date.now()) {
@@ -233,21 +237,27 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     return s;
   }
 
-  app.post("/api/login", { bodyLimit: 4096 }, async (req, reply) => {
-    const { username, password } = req.body || {};
-    if (typeof username !== "string" || !username.trim() || typeof password !== "string" || !password)
-      throw failure(400, "请输入账号和密码");
+  // A shared grant belongs to the household, not to an individual car.
+  const discard = (s) => !s.shared && upstream(s, endpoint("/Sessions/Logout"), { body: {} }).catch(() => {});
+  function limit(req) {
     expire();
     const rate = attempts.get(req.ip) || { count: 0, until: Date.now() + 60000 };
     attempts.set(req.ip, rate);
     if (++rate.count > 8) throw failure(429, "尝试次数过多，请一分钟后重试");
-    const remember = req.body.remember === true;
-    const s = {
+  }
+  function newSession(remember) {
+    return {
       sid: remember ? randomBytes(32).toString("hex") : key(),
       device: key(),
       expires: Date.now() + (remember ? rememberSeconds : lifetime) * 1000,
       plays: new Map(),
     };
+  }
+  async function authenticate(req) {
+    const { username, password } = req.body || {};
+    if (typeof username !== "string" || !username.trim() || typeof password !== "string" || !password)
+      throw failure(400, "请输入账号和密码");
+    const s = newSession(req.body.remember === true);
     const data = await upstream(s, endpoint("/Users/AuthenticateByName"), {
       body: { Username: username.trim(), Pw: password },
     });
@@ -256,11 +266,20 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     s.uid = id(data.User.Id);
     try {
       applyPolicy(s, data.User);
+      return s;
+    } catch (err) {
+      await discard(s);
+      throw err;
+    }
+  }
+
+  async function signIn(req, reply, s) {
+    const remember = s.sid.length === 64;
+    try {
       await forget(sessionId(req));
       if (remember) await devices.save(s);
     } catch (err) {
-      await upstream(s, endpoint("/Sessions/Logout"), { body: {} }).catch(() => {});
-      if (err.statusCode === 403) throw err;
+      await discard(s);
       throw failure(503, "无法保存登录，请取消勾选“记住这台设备”后重试");
     }
     cache(s);
@@ -277,6 +296,39 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
         (secure ? "; Secure" : ""),
     );
     return profile(s);
+  }
+  async function authorizeCar(req, checkActive) {
+    limit(req);
+    const link = await unlock(req.body.passphrase);
+    checkActive();
+    if (link.grant) {
+      const { uid, token, device } = link.grant;
+      const s = { ...newSession(req.body.remember === true), shared: true, uid, token, device };
+      try {
+        const user = await upstream(s, endpoint("/Users/" + id(uid)));
+        applyPolicy(s, user);
+        return s;
+      } catch (err) {
+        // Only an invalid token warrants re-linking. Keep access restrictions and outages intact.
+        if (err.statusCode !== 401) throw err;
+      }
+    }
+    if (!req.body.username) return null;
+    const s = await authenticate(req);
+    try {
+      checkActive();
+      await link.bind(s);
+      s.shared = true;
+      return s;
+    } catch (err) {
+      await discard(s);
+      throw err;
+    }
+  }
+  if (unlock) installPairing(app, { authenticate: authorizeCar, signIn, discard });
+  app.post("/api/login", { bodyLimit: 4096 }, async (req, reply) => {
+    limit(req);
+    return signIn(req, reply, await authenticate(req));
   });
   app.post("/api/logout", async (req, reply) => {
     // Local sign-out works even after a restart or during an Emby outage.
@@ -284,7 +336,7 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     const s = sessions.get(sid);
     reply.header("Set-Cookie", clearCookie);
     await forget(sid);
-    if (s) await upstream(s, endpoint("/Sessions/Logout"), { body: {} }).catch(() => {});
+    if (s) await discard(s);
     return { ok: true };
   });
 
