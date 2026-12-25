@@ -1,3 +1,4 @@
+import { PhoneKey } from "./PhoneKey";
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "./api";
@@ -5,6 +6,7 @@ import { Brand } from "./Library";
 import "./styles.css";
 
 const code = /^#pair=([a-zA-Z0-9_-]{32})(?:[?&#]|$)/.exec(location.hash)?.[1];
+const token = /^#bind=([a-zA-Z0-9_-]{32})(?:[?&#]|$)/.exec(location.hash)?.[1];
 const expired = "二维码已失效，请在车机上刷新后重新扫码";
 function PhoneLogin() {
   const [pair, setPair] = useState(null);
@@ -24,7 +26,11 @@ function PhoneLogin() {
   useEffect(() => {
     if (!code || !window.isSecureContext) return finish("请用微信扫描车机 HTTPS 登录页面的二维码");
     api("/api/pair/scan", { code })
-      .then(({ digits, ttl }) => {
+      .then(({ digits, ttl, phoneOnly }) => {
+        if (phoneOnly) {
+          setPair({ digits, phoneOnly });
+          return;
+        }
         setPair({ digits });
         timer.current = setTimeout(() => finish(expired), ttl);
       })
@@ -60,6 +66,7 @@ function PhoneLogin() {
       setBusy(false);
     }
   }
+  if (pair?.phoneOnly) return <PhoneKey code={code} digits={pair.digits} />;
   return (
     <main className="login-shell">
       <form className="login phone-login" method="post" onSubmit={submit}>
@@ -119,4 +126,4 @@ function PhoneLogin() {
     </main>
   );
 }
-createRoot(document.getElementById("root")).render(<PhoneLogin />);
+createRoot(document.getElementById("root")).render(token ? <PhoneKey token={token} /> : <PhoneLogin />);

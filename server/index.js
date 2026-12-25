@@ -1,3 +1,4 @@
+import { management } from "./phones.js";
 import { installEmby } from "./emby.js";
 import fastifyStatic from "@fastify/static";
 import Fastify from "fastify";
@@ -190,7 +191,12 @@ await fs.mkdir(CACHE_ROOT, { recursive: true });
 await fs.mkdir(TRANSCODED_ROOT, { recursive: true });
 
 const app = Fastify({ logger: true, logController: new Fastify.LogController({ disableRequestLogging: true }) });
-installEmby(app);
+const registeredPhones = installEmby(app);
+if (registeredPhones && process.env.PHONE_ADMIN_ADDRESS) {
+  const admin = await management(registeredPhones, process.env.PHONE_ADMIN_ADDRESS, DIST_ROOT);
+  await admin.listen({ host: "0.0.0.0", port: 8081 });
+  app.addHook("onClose", async () => admin.close());
+}
 
 await app.register(fastifyStatic, {
   root: CACHE_ROOT,

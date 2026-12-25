@@ -6,7 +6,7 @@ const failure = (statusCode, message) => Object.assign(new Error(message), { sta
 
 // The QR only identifies a request. A separate, car-only secret is needed to
 // receive a session. Neither value is included in a server URL or access log.
-export function installPairing(app, { authenticate, signIn, discard, now = Date.now }) {
+export function installPairing(app, { authenticate, signIn, discard, phones, now = Date.now }) {
   const pending = new Map();
   const starts = new Map();
   function remove(code, entry) {
@@ -49,13 +49,13 @@ export function installPairing(app, { authenticate, signIn, discard, now = Date.
       status: "waiting",
     };
     pending.set(code, entry);
-    return { code, proof: entry.proof, digits: entry.digits, ttl };
+    return { ...(phones ? { site: phones.site } : {}), code, proof: entry.proof, digits: entry.digits, ttl };
   });
   route("scan", async (req) => {
     const entry = lookup(req.body);
     if (entry.status === "waiting") entry.status = "scanned";
     if (entry.status !== "scanned") throw expired();
-    return { digits: entry.digits, ttl: entry.expires - now() };
+    return { ...(phones ? { phoneOnly: true } : {}), digits: entry.digits, ttl: entry.expires - now() };
   });
   route("login", async (req) => {
     const entry = lookup(req.body);
@@ -85,9 +85,11 @@ export function installPairing(app, { authenticate, signIn, discard, now = Date.
       void discard(grant);
       throw expired();
     }
+    const extra = phones ? await phones.used(grant.phone) : {};
+    checkActive();
     entry.grant = grant;
     entry.status = "ready";
-    return { ok: true };
+    return { ok: true, ...extra };
   });
   route("poll", async (req, reply) => {
     const entry = lookup(req.body, true);

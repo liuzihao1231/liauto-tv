@@ -903,3 +903,41 @@ img.avatar {
     margin-top: 16px;
   }
 }
+
+.key-name {
+  font-size: 24px;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.sponsor {
+  margin-top: 32px;
+  border-top: 1px solid var(--line);
+  padding: 18px 0;
+}
+.sponsor summary {
+  color: var(--accent);
+  cursor: pointer;
+  min-height: 44px;
+}
+.binding-qr {
+  margin: 20px 0 8px;
+  text-align: center;
+}
+.binding-qr svg {
+  max-width: 100%;
+  height: auto;
+  border-radius: 12px;
+}
+.login p.key-hint {
+  font-size: 13px;
+  margin: 18px 0 0;
+}
+
+.save-qr {
+  color: var(--accent);
+  display: block;
+  margin: 8px auto 0;
+}
+.binding-qr small {
+  color: var(--muted);
+}

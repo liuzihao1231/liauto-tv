@@ -101,6 +101,36 @@ unset household_password
 
 家庭密码通过 scrypt 派生密钥，Emby 授权用 AES-256-GCM 加密保存在私有卷的 `sessions/household.json`。所有知道家庭密码的人都能使用关联账号在播放器内的权限。若授权被撤销，需重新关联原账号。重新执行设置命令会清除关联，已登录的设备仍可能有效。如需立即取消所有扫码设备的访问，请同时在 Emby 撤销对应授权。配对请求保存在内存中，反向代理需将同一轮请求转给同一个播放器进程。
 
+### 手机密钥和家庭账户（可选）
+
+启用后，车机只显示二维码。后台为每个观看账户生成专属绑定码，微信扫描后在当前浏览器的 IndexedDB 内保存不可导出的签名私钥。服务器保存公钥和账户关联。微信只负责打开网页，无需获取微信号或 OpenID。换手机、换浏览器或清除微信内的网站数据后需重新绑定。
+
+1. 先按上一节关联一次家庭片库，确认能看到原有家庭档案。准备与车机和手机都能连通的 HTTPS 播放器地址。
+2. 在 `.env` 增加 `PLAYER_PUBLIC_URL`（播放器 HTTPS 地址，含非标准端口）和 `PHONE_ADMIN_IP`（NAS 的局域网 IPv4 地址）。管理端口固定为 8089，只允许同一 /24 网段的电脑直接访问。管理页面使用 HTTP，仅适用于可信的家庭局域网。不要转发管理端口或向其他人分享管理员链接。
+3. 在部署目录用 Bash 执行以下命令。请确保容器内的 node 用户能写入私有目录（官方 Node 镜像通常使用 UID 1000）。初始化会用原家庭密码解锁现有 Emby 授权，再用独立随机密钥加密。请保管 `phone-private` 和历史卷，不要将它们放进媒体目录。
+
+```bash
+docker compose build player
+mkdir -m 700 phone-private
+read -r -s -p '原家庭密码 ' family_secret
+printf '\n'
+printf '%s' "$family_secret" | docker compose run --rm --no-deps -T \
+  -v "$PWD/phone-private:/private" player node server/phones.js /private/phone.json
+unset family_secret
+docker compose -f docker-compose.yml -f compose.phone.yml up -d player
+```
+
+4. 在自己的可信终端执行以下命令获取管理员专用链接。第一次在电脑上打开它，浏览器会保存管理密钥。今后重建服务时仍需同时指定两个 Compose 文件。
+
+```bash
+docker compose exec -T player node -e 'console.log("http://"+process.env.PHONE_ADMIN_ADDRESS+"/#admin="+require("/run/secrets/phone.json").admin)'
+```
+
+5. 给已有账户点“绑定手机”，或输入昵称点“创建并生成绑定码”。可保存图片单独发给本人。绑定码仅能用一次，3 分钟内有效。一个手机浏览器只绑定一个账户。已绑定的手机也可以在登录成功后邀请新成员，但无法指定其他人的已有账户。
+6. 日常用绑定手机扫描车机码，核对数字后点“登录车机”，直接进入对应账户。点“换人”退出当前会话并显示新二维码。后台撤销某台手机后，由它授权的登录在下次请求时失效，观看记录保留。
+
+密钥模式会拒绝原来的账号密码和家庭密码登录，也会使原先未关联手机的会话失效。若 Emby 撤销了共享授权，需要管理员在可信网络内用原模式重新关联，备份并移走旧的 `phone-private/phone.json` 后再初始化，旧的管理快捷方式随之失效。
+
 ### 部署参数
 
 | 配置项 | 用途 | 默认值 |

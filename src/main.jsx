@@ -376,7 +376,7 @@ function LibmediaPlayer({
   );
 }
 
-function Login({ onLogin, pairing }) {
+function Login({ onLogin, pairing, phoneOnly }) {
   const canScan = pairing && window.isSecureContext;
   const [scan, setScan] = useState(() => window.innerWidth >= 680);
   const [error, setError] = useState("");
@@ -402,6 +402,7 @@ function Login({ onLogin, pairing }) {
       setBusy(false);
     }
   }
+  if (phoneOnly) return <CarLogin onLogin={onLogin} />;
   if (canScan && scan) return <CarLogin onLogin={onLogin} manual={() => setScan(false)} />;
   return (
     <main className="login-shell">
@@ -493,7 +494,9 @@ function App() {
   const serial = useRef(0);
   const lastSave = useRef(null);
   const [saveError, setSaveError] = useState(false);
-  const [member, setMember] = useState(null);
+  const [session, setSession] = useState(null);
+  const [chosenMember, setMember] = useState(null);
+  const member = session?.account || chosenMember;
   const [choosing, setChoosing] = useState(true);
   function choose(person) {
     if (member?.id !== person.id) lastSave.current = null;
@@ -510,9 +513,9 @@ function App() {
   async function logout() {
     await api("/api/logout", {});
     clearMember();
-    setSession((previous) => ({ enabled: true, pairing: previous?.pairing }));
+    setSession((previous) => ({ enabled: true, pairing: previous?.pairing, phoneOnly: previous?.phoneOnly }));
   }
-  const [session, setSession] = useState(null);
+
   const [selected, setSelected] = useState(null);
   const [playInfo, setPlayInfo] = useState(null);
   const [error, setError] = useState("");
@@ -543,7 +546,11 @@ function App() {
     const reset = () => {
       clearMember();
       close();
-      setSession((previous) => ({ enabled: true, pairing: previous?.pairing }));
+      setSession((previous) => ({
+        enabled: true,
+        pairing: previous?.pairing,
+        phoneOnly: previous?.phoneOnly,
+      }));
     };
     const fullscreen = () => setIsFullscreen(!!document.fullscreenElement);
     window.addEventListener("signedout", reset);
@@ -605,8 +612,10 @@ function App() {
         )}
       </main>
     );
-  if (session.enabled && !session.user) return <Login onLogin={setSession} pairing={session.pairing} />;
-  if (session.family && choosing) return <Family current={member?.id} choose={choose} logout={logout} />;
+  if (session.enabled && !session.user)
+    return <Login onLogin={setSession} pairing={session.pairing} phoneOnly={session.phoneOnly} />;
+  if (session.family && !session.account && choosing)
+    return <Family current={member?.id} choose={choose} logout={logout} />;
   const personalEmby = !!playInfo?.playId && member && member.id !== "main";
   function saveProgress(progress) {
     const path = selected.drama

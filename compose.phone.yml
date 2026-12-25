@@ -1,0 +1,12 @@
+# Optional overlay. Expose the management listener only on a trusted private LAN.
+services:
+  player:
+    ports:
+      - "${PHONE_ADMIN_IP:?Set PHONE_ADMIN_IP to the private IPv4 address of this NAS}:8089:8081"
+    environment:
+      PHONE_ONLY: "true"
+      PHONE_ADMIN_ADDRESS: "${PHONE_ADMIN_IP}:8089"
+      PHONE_SECRET_FILE: /run/secrets/phone.json
+      PLAYER_PUBLIC_URL: "${PLAYER_PUBLIC_URL:?Set PLAYER_PUBLIC_URL to the HTTPS player origin}"
+    volumes:
+      - ./phone-private/phone.json:/run/secrets/phone.json:ro

@@ -21,7 +21,11 @@ export function installFamily(app) {
     req.historyKey = uid;
     // Membership is per request. Two tabs sharing a cookie can play as different people.
     if (!route.startsWith("/api/emby/") && !route.startsWith("/api/drama/")) return;
-    const member = req.headers["x-liauto-member"] ?? "main";
+    const requested = req.headers["x-liauto-member"];
+    const locked = req.viewer.account?.id;
+    if (locked && requested && requested !== locked)
+      return reply.code(403).send({ error: "请重新扫码切换账户" });
+    const member = locked ?? requested ?? "main";
     if (member === "main") return;
     if (!(await list(uid)).some((entry) => entry.id === member))
       return reply.code(403).send({ error: "请重新选择家庭成员" });
@@ -29,10 +33,14 @@ export function installFamily(app) {
     req.historyKey = join("members", uid, member);
   });
 
-  app.get("/api/profiles", async (req) => ({ items: await list(req.viewer.uid) }));
+  app.get("/api/profiles", async (req) => ({
+    items: req.viewer.account ? [req.viewer.account] : await list(req.viewer.uid),
+  }));
   // Only serve portraits provisioned for this account, never a client-provided file path.
   app.get("/api/profiles/:id/avatar", async (req, reply) => {
     const uid = req.viewer.uid;
+    if (req.viewer.account && req.viewer.account.id !== req.params.id)
+      return reply.code(404).send({ error: "找不到头像" });
     const person = (await list(uid)).find((p) => p.id === req.params.id);
     if (!person || !["jpg", "png"].includes(person.photo) || !/^[a-zA-Z0-9_-]+$/.test(person.id))
       return reply.code(404).send({ error: "找不到头像" });
@@ -40,7 +48,8 @@ export function installFamily(app) {
     if (!data) return reply.code(404).send({ error: "找不到头像" });
     return reply.type(person.photo === "png" ? "image/png" : "image/jpeg").send(data);
   });
-  app.post("/api/profiles", { bodyLimit: 1024 }, async (req) => {
+  app.post("/api/profiles", { bodyLimit: 1024 }, async (req, reply) => {
+    if (req.viewer.account) return reply.code(403).send({ error: "请在家庭后台管理账户" });
     const { id, avatar, name } = req.body || {};
     if (typeof name !== "string" || !name.trim() || name.trim().length > 12 || /[\x00-\x1f]/.test(name))
       throw invalid("请输入 1 到 12 个字符的昵称");

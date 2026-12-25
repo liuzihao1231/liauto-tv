@@ -1,3 +1,4 @@
+import { phoneRegistry } from "./phones.js";
 import { household } from "./household.js";
 import { installPairing } from "./pairing.js";
 import { rememberedDevices, rememberSeconds } from "./remember.js";
@@ -68,17 +69,23 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
   const attempts = new Map();
   const root = baseUrl?.replace(/\/+$/, "").replace(/\/emby$/i, "") + "/emby";
   const devices = rememberedDevices(root);
-  const unlock = baseUrl && household(root);
+  const phones =
+    process.env.PHONE_ONLY === "true"
+      ? phoneRegistry(root, process.env.PHONE_SECRET_FILE, process.env.PLAYER_PUBLIC_URL)
+      : null;
+  if (phones && !baseUrl) throw Error("手机密钥模式必须配置 Emby");
+  const unlock = !phones && baseUrl && household(root);
   const restoring = new Map();
   const sessionId = (req) =>
     req.headers.cookie?.match(/(?:^|;\s*)liauto_session=([a-f0-9]{32}(?:[a-f0-9]{32})?)(?:;|$)/)?.[1];
   const clearCookie = "liauto_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0";
   const profile = (s) => ({
     enabled: !!baseUrl,
-    ...(unlock ? { pairing: true } : {}),
+    ...(phones ? { pairing: true, phoneOnly: true } : unlock ? { pairing: true } : {}),
     family: !!s,
     drama: !!(baseUrl && process.env.DRAMA_URL),
-    user: s?.name || null,
+    user: s?.account?.name || s?.name || null,
+    ...(s?.account ? { account: s.account } : {}),
     local: !baseUrl || !!s?.local,
   });
   const expire = () => {
@@ -128,6 +135,11 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
           restore(sid, s).finally(() => restoring.delete(sid)),
         );
       s = await restoring.get(sid);
+    }
+    if (s && phones && (!s.account || route === "/api/session")) s.account = await phones.account(s.phone);
+    if (s && phones && (!s.account || !(await phones.has(s.phone)))) {
+      await forget(sid);
+      s = null;
     }
     if (s) req.viewer = s;
     else if (sid && route === "/api/session") reply.header("Set-Cookie", clearCookie);
@@ -274,6 +286,8 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
   }
 
   async function signIn(req, reply, s) {
+    if (phones) s.account = await phones.account(s.phone);
+    if (phones && !s.account) throw failure(403, "手机授权已取消");
     const remember = s.sid.length === 64;
     try {
       await forget(sessionId(req));
@@ -299,11 +313,12 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
   }
   async function authorizeCar(req, checkActive) {
     limit(req);
-    const link = await unlock(req.body.passphrase);
+    const phone = phones ? await phones.authorize(req.body) : undefined;
+    const link = phones ? { grant: await phones.grant() } : await unlock(req.body.passphrase);
     checkActive();
     if (link.grant) {
       const { uid, token, device } = link.grant;
-      const s = { ...newSession(req.body.remember === true), shared: true, uid, token, device };
+      const s = { ...newSession(req.body.remember === true), shared: true, phone, uid, token, device };
       try {
         const user = await upstream(s, endpoint("/Users/" + id(uid)));
         applyPolicy(s, user);
@@ -311,6 +326,7 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
       } catch (err) {
         // Only an invalid token warrants re-linking. Keep access restrictions and outages intact.
         if (err.statusCode !== 401) throw err;
+        if (phones) throw failure(403, "片库授权已失效，请联系 NAS 管理员");
       }
     }
     if (!req.body.username) return null;
@@ -325,8 +341,10 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
       throw err;
     }
   }
-  if (unlock) installPairing(app, { authenticate: authorizeCar, signIn, discard });
+  if (phones) phones.routes(app);
+  if (unlock || phones) installPairing(app, { authenticate: authorizeCar, signIn, discard, phones });
   app.post("/api/login", { bodyLimit: 4096 }, async (req, reply) => {
+    if (phones) throw failure(403, "仅支持已绑定手机扫码登录");
     limit(req);
     return signIn(req, reply, await authenticate(req));
   });
@@ -564,4 +582,5 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     await res.body?.cancel();
     return { ok: true };
   });
+  return phones;
 }

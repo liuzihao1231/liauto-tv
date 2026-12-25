@@ -1,0 +1,148 @@
+.mgr {
+  width: min(1120px, 92%);
+  margin: 0 auto;
+  padding-bottom: 64px;
+}
+.mgr header,
+.mgr article {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.mgr header {
+  height: 86px;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+.mgr header span {
+  color: var(--accent);
+  font-size: 14px;
+}
+.mgr i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 100%;
+  background: var(--accent);
+  margin-right: 9px;
+}
+.mgr h1 {
+  margin: 52px 0 10px;
+  font-size: 34px;
+}
+.mgr p,
+.mgr small {
+  color: var(--muted);
+  line-height: 1.75;
+}
+.mgr small {
+  display: block;
+  font-size: 13px;
+  margin-top: 5px;
+}
+.mgr [role="status"] {
+  color: var(--accent);
+  margin-top: 16px;
+}
+.mgr-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(330px, 1fr);
+  gap: 48px;
+  align-items: start;
+  margin-top: 38px;
+}
+.mgr section {
+  padding-top: 12px;
+}
+.mgr h2 {
+  font-size: 21px;
+  margin: 0 0 15px;
+  overflow-wrap: anywhere;
+}
+.mgr h2 span {
+  margin-left: 8px;
+  color: var(--accent);
+  font-size: 16px;
+}
+.mgr article + h2 {
+  margin-top: 38px;
+}
+.mgr aside {
+  background: #171c20;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 28px;
+}
+.mgr article {
+  border-top: 1px solid var(--line);
+  padding: 19px 0;
+}
+.mgr-info {
+  flex: 1;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.mgr-person {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 600;
+  color: var(--accent);
+  background: #1b3530;
+}
+.mgr-danger {
+  color: #ffaca2;
+}
+.mgr aside {
+  font-size: 15px;
+}
+.mgr aside > small {
+  margin-top: 15px;
+}
+.mgr label {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.mgr aside:has(.binding-qr) {
+  text-align: center;
+}
+@media (max-width: 800px) {
+  .mgr-grid {
+    grid-template-columns: 1fr;
+    gap: 22px;
+  }
+  .mgr aside {
+    grid-row: 1;
+  }
+  .mgr h1 {
+    font-size: 28px;
+    margin-top: 28px;
+  }
+  .mgr article {
+    gap: 7px;
+  }
+  .mgr aside {
+    padding: 20px;
+  }
+}
+.mgr-device {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 8px 60px;
+}
+.mgr-device small {
+  margin: 0;
+}
+.mgr-bind {
+  color: var(--accent);
+  background: #1c3430;
+  padding: 0 16px;
+  border-radius: 8px;
+}
+.mgr-record + h2 {
+  margin-top: 28px;
+}

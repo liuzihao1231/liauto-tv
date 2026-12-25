@@ -13,12 +13,20 @@ const folder = () => join(historyRoot(), "sessions");
 async function keyFor(password, salt) {
   return derive(password, salt, 32, { N: 65536, r: 8, p: 2, maxmem: 96 * 1024 * 1024 });
 }
-function seal(key, salt, data) {
+export function seal(key, salt, data) {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   cipher.setAAD(context);
   const bytes = Buffer.concat([iv, cipher.update(JSON.stringify(data)), cipher.final(), cipher.getAuthTag()]);
   return { salt, sealed: bytes.toString("base64") };
+}
+
+export function unseal(key, record) {
+  const bytes = Buffer.from(record.sealed, "base64");
+  const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
+  decipher.setAAD(context);
+  decipher.setAuthTag(bytes.subarray(-16));
+  return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString());
 }
 
 // Provisioning is local only. The initial sealed value has no Emby grant.
@@ -44,13 +52,7 @@ export function household(origin) {
       const key = await keyFor(password, record.salt);
       let grant;
       try {
-        const bytes = Buffer.from(record.sealed, "base64");
-        const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
-        decipher.setAAD(context);
-        decipher.setAuthTag(bytes.subarray(-16));
-        grant = JSON.parse(
-          Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString(),
-        );
+        grant = unseal(key, record);
       } catch {
         throw failure(401, "家庭密码不正确");
       }

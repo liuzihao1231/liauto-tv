@@ -1,5 +1,9 @@
-// WeChat only needs the login form, not the player's decoders or audio engine.
-if (location.hash.startsWith("#pair=")) {
+window.addEventListener("hashchange", () => {
+  if (/^#(pair|bind|admin)=/.test(location.hash)) location.reload();
+});
+if (document.documentElement.dataset.manager) {
+  import("./Manager.jsx");
+} else if (/^#(pair|bind)=/.test(location.hash)) {
   import("./PhoneLogin.jsx");
 } else {
   import("./main.jsx");

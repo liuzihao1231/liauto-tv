@@ -12,11 +12,11 @@ export function rememberedDevices(origin) {
   const context = Buffer.from("liauto-tv/device/v1/" + origin);
   const active = (records, hash) => records.filter((r) => r.expires > Date.now() && r.hash !== hash);
   return {
-    async save({ sid, uid, device, token, expires, shared }) {
+    async save({ sid, uid, device, token, expires, shared, phone }) {
       const iv = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", Buffer.from(sid, "hex"), iv);
       cipher.setAAD(context);
-      const body = Buffer.from(JSON.stringify({ uid, device, token, expires, shared }));
+      const body = Buffer.from(JSON.stringify({ uid, device, token, expires, shared, phone }));
       const sealed = Buffer.concat([iv, cipher.update(body), cipher.final(), cipher.getAuthTag()]).toString(
         "base64",
       );

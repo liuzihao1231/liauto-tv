@@ -10,6 +10,7 @@ const messages = {
   reconnect: "连接中断，正在重新连接…",
 };
 export function CarLogin({ onLogin, manual }) {
+  const [site, setSite] = useState(location.origin);
   const [pair, setPair] = useState(null);
   const [status, setStatus] = useState("waiting");
   const [seconds, setSeconds] = useState(0);
@@ -45,7 +46,8 @@ export function CarLogin({ onLogin, manual }) {
         setStatus(result.status);
       } catch (err) {
         if (!active) return;
-        if (consumed || err.status === 410 || err.status === 503) return fail(err.message);
+        if (consumed || err.status === 410 || err.status === 403 || err.status === 503)
+          return fail(err.message);
         setStatus("reconnect");
       }
       timer = setTimeout(poll, 1500);
@@ -54,7 +56,8 @@ export function CarLogin({ onLogin, manual }) {
     setPair(null);
     setStatus("waiting");
     api("/api/pair/start", {})
-      .then(({ code, proof, digits, ttl }) => {
+      .then(({ code, proof, digits, ttl, site }) => {
+        setSite(site || location.origin);
         creds = { code, proof };
         if (!active) return cancel();
         const end = Date.now() + ttl;
@@ -90,7 +93,7 @@ export function CarLogin({ onLogin, manual }) {
             </>
           ) : pair ? (
             <QRCodeSVG
-              value={location.origin + "/#pair=" + pair.code}
+              value={site + "/#pair=" + pair.code}
               size={264}
               marginSize={4}
               level="M"
@@ -103,7 +106,13 @@ export function CarLogin({ onLogin, manual }) {
         <div className="login">
           <Brand />
           <h1>微信扫码登录</h1>
-          <p aria-live="polite">{error ? "请刷新二维码后重新扫码" : messages[status]}</p>
+          <p aria-live="polite">
+            {error
+              ? "请刷新二维码后重新扫码"
+              : !manual && status === "waiting"
+                ? "用已绑定的手机打开微信扫一扫"
+                : messages[status]}
+          </p>
           {pair && !error && (
             <div className="pair-match">
               核对码 <strong>{pair.digits}</strong>
@@ -112,9 +121,13 @@ export function CarLogin({ onLogin, manual }) {
               </small>
             </div>
           )}
-          <button className="login-switch" onClick={manual}>
-            使用 Emby 账号登录
-          </button>
+          {manual ? (
+            <button className="login-switch" onClick={manual}>
+              使用 Emby 账号登录
+            </button>
+          ) : (
+            <p className="key-hint">首次使用，请先扫描家庭管理员提供的绑定码。</p>
+          )}
         </div>
       </section>
     </main>

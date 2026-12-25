@@ -192,12 +192,14 @@ export function Library({ session, revision, lastSave, select, logout, member, s
             {member ? (
               <button
                 className="switch-member"
-                onClick={switchMember}
-                aria-label={"切换成员，当前是" + member.name}
+                onClick={
+                  session.account ? () => logout().catch(() => setError("退出失败，请重试")) : switchMember
+                }
+                aria-label={(session.account ? "换人扫码，当前是" : "切换成员，当前是") + member.name}
               >
                 <Portrait person={member} />
                 <span>{member.name}</span>
-                <b>切换</b>
+                <b>{session.account ? "换人" : "切换"}</b>
               </button>
             ) : (
               <>
