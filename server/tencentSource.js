@@ -26,9 +26,9 @@ async function extract(path) {
   }
 }
 
-const userAgent =
+export const userAgent =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const mobile =
+export const mobile =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 const channels = ["home", "tv", "movie", "doco", "cartoon", "variety"];
 function image(raw) {
@@ -39,7 +39,7 @@ function image(raw) {
   } catch {}
   return null;
 }
-function media(raw, base) {
+export function media(raw, base) {
   try {
     const url = new URL(raw, base);
     if (
@@ -109,8 +109,8 @@ export function parseLink(value) {
   return m ? { cid: m[2] || "", vid: m[1] || m[3] || "" } : null;
 }
 
-async function boundedText(r, limit) {
-  if (!r.ok || !r.body) throw fail(502, "腾讯视频暂不可用");
+export async function boundedText(r, limit) {
+  if (!r.ok || !r.body) throw fail(502, "上游服务暂不可用");
   const chunks = [];
   let size = 0;
   for await (const chunk of r.body) {
@@ -120,7 +120,7 @@ async function boundedText(r, limit) {
   }
   return Buffer.concat(chunks).toString("utf8");
 }
-export function readPlaylist(text, base) {
+export function readPlaylist(text, base, validate = media) {
   const urls = [];
   if (!text.startsWith("#EXTM3U") || !text.includes("#EXT-X-ENDLIST")) return null;
   const lines = [];
@@ -136,7 +136,7 @@ export function readPlaylist(text, base) {
       )
         lines.push(line.startsWith("#EXTINF:") ? line.split(",")[0] + "," : line);
     } else {
-      const url = media(line, base);
+      const url = validate(line, base);
       if (!url || urls.length >= 12000) return null;
       lines.push("segment/" + urls.length + ".ts");
       urls.push(url);
@@ -178,54 +178,13 @@ export function tencentSource(request = fetch, resolve = extract) {
     const episodes = cid ? [...new Set(ids)] : [];
     if (vid && !episodes.includes(vid)) episodes.push(vid);
     if (!episodes.length) throw fail(404, "没有找到可选的分集，请粘贴具体单集链接");
-    return { cid, name, image: cover, episodes };
+    const publicClip =
+      !cid &&
+      text.includes('"drm":"0"') &&
+      !/"(?:pay_status|drm)":"[1-9]|"(?:isPayForKnowledge|is_superdemand)":true/.test(text);
+    return { cid, name, image: cover, episodes, publicClip };
   }
-  // Some Tencent hosts return a redirect to a per-region CDN. Validate
-  // every hop and send only playback headers, never the browser session.
-  async function cdn(url, options) {
-    for (let n = 0; n < 4 && media(url); n++) {
-      const r = await request(url, { ...options, redirect: "manual" });
-      if (![301, 302, 303, 307, 308].includes(r.status)) return r;
-      await r.body?.cancel();
-      const next = r.headers.get("location");
-      if (!next) break;
-      url = media(next, url);
-    }
-    throw fail(502, "无法访问腾讯视频分发节点");
-  }
-  // A successful manifest can still be followed by an unusably slow
-  // media stream. Probe a small prefix, never cache or expose upstream keys.
-  async function usable(url) {
-    try {
-      const r = await cdn(url, {
-        headers: { "User-Agent": userAgent, Referer: "https://v.qq.com/", Range: "bytes=0-32767" },
-        signal: AbortSignal.timeout(4500),
-      });
-      if (
-        !r.ok ||
-        !r.body ||
-        !/^(video\/|application\/octet-stream)/i.test(r.headers.get("content-type") || "")
-      ) {
-        await r.body?.cancel();
-        return false;
-      }
-      let size = 0;
-      for await (const chunk of r.body) {
-        size += chunk.length;
-        if (size >= 32768) return true;
-      }
-      return size > 0;
-    } catch {
-      return false;
-    }
-  }
-  async function choose(urls) {
-    // Try two independent locations. Preserve order for subsequent requests.
-    const results = await Promise.all(urls.slice(0, 2).map(usable));
-    const i = results.indexOf(true);
-    if (i < 0) throw fail(422, "腾讯返回的媒体流过慢或暂不可用。可改看片段，或在腾讯视频查看正片。");
-    return i;
-  }
+  const { cdn, choose, stream } = transport(request);
   async function prepare({ cid, vid }, quality) {
     if (!validVid(vid) || (cid && !validCid(cid))) throw fail(400, "无效视频编号");
     const formats = (await resolve((cid ? "cover/" + cid : "page") + "/" + vid)).filter((x) => media(x.url));
@@ -271,10 +230,60 @@ export function tencentSource(request = fetch, resolve = extract) {
     }
     throw fail(422, "没有可用的公开片源。会员或受保护内容请在腾讯视频观看。");
   }
+  return { channel, details, prepare, stream };
+}
+
+export function transport(request, validate = media, referer = "https://v.qq.com/") {
+  // Some media hosts return a redirect to a per-region CDN. Validate
+  // every hop and send only playback headers, never the browser session.
+  async function cdn(url, options) {
+    for (let n = 0; n < 4 && validate(url); n++) {
+      const r = await request(url, { ...options, redirect: "manual" });
+      if (![301, 302, 303, 307, 308].includes(r.status)) return r;
+      await r.body?.cancel();
+      const next = r.headers.get("location");
+      if (!next) break;
+      url = validate(next, url);
+    }
+    throw fail(502, "无法访问视频分发节点");
+  }
+  // A successful manifest can still be followed by an unusably slow
+  // media stream. Probe a small prefix, never cache or expose upstream keys.
+  async function usable(url) {
+    try {
+      const r = await cdn(url, {
+        headers: { "User-Agent": userAgent, Referer: referer, Range: "bytes=0-32767" },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (
+        !r.ok ||
+        !r.body ||
+        !/^(video\/|application\/octet-stream)/i.test(r.headers.get("content-type") || "")
+      ) {
+        await r.body?.cancel();
+        return false;
+      }
+      let size = 0;
+      for await (const chunk of r.body) {
+        size += chunk.length;
+        if (size >= 32768) return true;
+      }
+      return size > 0;
+    } catch {
+      return false;
+    }
+  }
+  async function choose(urls) {
+    // Try two independent locations. Preserve order for subsequent requests.
+    const results = await Promise.all(urls.slice(0, 2).map(usable));
+    const i = results.indexOf(true);
+    if (i < 0) throw fail(422, "媒体流过慢或暂不可用，请更换线路。");
+    return i;
+  }
   async function stream(urls, range, reply, segment = false) {
     if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) throw fail(416, "无效的播放区间");
     for (const url of urls) {
-      if (!media(url)) continue;
+      if (!validate(url)) continue;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 6500);
       let r;
@@ -282,7 +291,7 @@ export function tencentSource(request = fetch, resolve = extract) {
         r = await cdn(url, {
           headers: {
             "User-Agent": userAgent,
-            Referer: "https://v.qq.com/",
+            Referer: referer,
             "Accept-Encoding": "identity",
             ...(range ? { Range: range } : {}),
           },
@@ -311,7 +320,7 @@ export function tencentSource(request = fetch, resolve = extract) {
       reply.raw.once("close", () => body.destroy());
       return reply.send(body);
     }
-    throw fail(502, "腾讯视频地址已失效，请重新打开");
+    throw fail(502, "视频地址已失效，请重新打开");
   }
-  return { channel, details, prepare, stream };
+  return { cdn, choose, stream };
 }

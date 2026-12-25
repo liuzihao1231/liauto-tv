@@ -13,7 +13,11 @@ const tabs = {
   variety: "综艺",
   resume: "本站续播",
 };
-export function Tencent({ member, select, lastSave, revision }) {
+export function Tencent({ member, select, lastSave, revision, platform }) {
+  const iq = platform === "iqiyi",
+    title = iq ? "爱奇艺" : "腾讯视频",
+    base = "/api/" + platform;
+  const [line, setLine] = useState(iq ? "lx" : "direct");
   const [term, setTerm] = useState(""),
     [query, setQuery] = useState({ view: "home" }),
     [items, setItems] = useState([]),
@@ -29,7 +33,7 @@ export function Tencent({ member, select, lastSave, revision }) {
     setItems([]);
     (async () => {
       await lastSave.current;
-      const data = await api("/api/tencent/items?" + new URLSearchParams(query), undefined, { signal });
+      const data = await api(base + "/items?" + new URLSearchParams(query), undefined, { signal });
       if (!signal.aborted) setItems(data.items);
     })()
       .catch((e) => {
@@ -64,11 +68,12 @@ export function Tencent({ member, select, lastSave, revision }) {
     setPicker({ name: item.name });
     try {
       const query = new URLSearchParams({ cid: item.cid || "", vid: item.vid || "" });
-      const data = await api("/api/tencent/details?" + query, undefined, { signal: controller.signal });
+      const data = await api(base + "/details?" + query, undefined, { signal: controller.signal });
       if (controller.signal.aborted) return;
       const episodes = data.episodes.map((vid, i) => ({
-        id: "tx-" + vid,
-        tencent: true,
+        id: (iq ? "iq-" : "tx-") + vid,
+        platform,
+        line,
         vid,
         cid: data.cid,
         number: i + 1,
@@ -76,7 +81,8 @@ export function Tencent({ member, select, lastSave, revision }) {
         position: data.last?.vid === vid ? data.last.position : 0,
       }));
       const last = episodes.findIndex((e) => e.vid === data.last?.vid && e.position > 0);
-      if ((episodes.length === 1 && !item.clip) || item.tencent) return play(episodes, Math.max(0, last));
+      if ((episodes.length === 1 && !item.clip) || item.tencent || item.platform)
+        return play(episodes, Math.max(0, last));
       setPicker({
         name: data.name,
         clip: item.clip,
@@ -92,8 +98,10 @@ export function Tencent({ member, select, lastSave, revision }) {
     <section className="catalog bili">
       <header className="tools">
         <div className="heading">
-          <h1>腾讯视频</h1>
-          <span>{member.name} · 公开片源</span>
+          <h1>{title}</h1>
+          <span>
+            {member.name} · {line === "lx" ? "LX 第三方线路 · 仅发送公开单集链接" : "公开片源"}
+          </span>
         </div>
         <form
           role="search"
@@ -104,8 +112,8 @@ export function Tencent({ member, select, lastSave, revision }) {
         >
           <input
             type="search"
-            aria-label="搜索腾讯视频"
-            placeholder="搜索频道片名或粘贴腾讯视频链接"
+            aria-label={"搜索" + title}
+            placeholder={iq ? "粘贴爱奇艺单集链接" : "搜索频道片名或粘贴腾讯视频链接"}
             maxLength={600}
             value={term}
             onChange={(e) => setTerm(e.target.value)}
@@ -114,7 +122,7 @@ export function Tencent({ member, select, lastSave, revision }) {
         </form>
       </header>
       <div className="bili-tabs">
-        {Object.entries(tabs).map(([view, label]) => (
+        {Object.entries(iq ? { home: "公开样片", resume: "本站续播" } : tabs).map(([view, label]) => (
           <button
             key={view}
             aria-current={view === query.view ? "page" : undefined}
@@ -127,6 +135,15 @@ export function Tencent({ member, select, lastSave, revision }) {
           </button>
         ))}
         {query.view === "search" && <span>搜索结果</span>}
+        {!iq && (
+          <button
+            style={{ marginLeft: "auto" }}
+            onClick={() => setLine(line === "direct" ? "lx" : "direct")}
+            aria-label="切换腾讯线路"
+          >
+            线路 · {line === "direct" ? "腾讯原线路" : "LX 解析"} ⇄
+          </button>
+        )}
       </div>
       {busy ? (
         <p className="notice">正在加载…</p>
@@ -150,8 +167,10 @@ export function Tencent({ member, select, lastSave, revision }) {
       ) : (
         <p className="notice">
           {query.view === "resume"
-            ? "暂无未看完的腾讯视频"
-            : "频道里没有匹配内容，可以粘贴 v.qq.com 的专辑或单集链接。"}
+            ? "暂无未看完的" + title
+            : iq
+              ? "可以粘贴爱奇艺免费单集链接。普通分享链接中的额外参数会自动去除。"
+              : "频道里没有匹配内容，可以粘贴 v.qq.com 的专辑或单集链接。"}
         </p>
       )}
       {picker && (
