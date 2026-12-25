@@ -296,6 +296,7 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
       await discard(s);
       throw failure(503, "无法保存登录，请取消勾选“记住这台设备”后重试");
     }
+    if (s.cancelled) throw failure(410, "手机已取消这次登录");
     cache(s);
     const secure =
       req.protocol === "https" ||
@@ -318,7 +319,18 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     checkActive();
     if (link.grant) {
       const { uid, token, device } = link.grant;
-      const s = { ...newSession(req.body.remember === true), shared: true, phone, uid, token, device };
+      const s = {
+        ...newSession(!phones && req.body.remember === true),
+        shared: true,
+        phone,
+        uid,
+        token,
+        device,
+      };
+      if (phones) {
+        s.account = await phones.account(phone);
+        if (!s.account) throw failure(403, "手机授权已取消");
+      }
       try {
         const user = await upstream(s, endpoint("/Users/" + id(uid)));
         applyPolicy(s, user);
@@ -342,7 +354,11 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
     }
   }
   if (phones) phones.routes(app);
-  if (unlock || phones) installPairing(app, { authenticate: authorizeCar, signIn, discard, phones });
+  async function disconnect(handle) {
+    for (const [sid, s] of sessions) if (s.disconnect === handle) await forget(sid);
+  }
+  if (unlock || phones)
+    installPairing(app, { authenticate: authorizeCar, signIn, discard, phones, disconnect });
   app.post("/api/login", { bodyLimit: 4096 }, async (req, reply) => {
     if (phones) throw failure(403, "仅支持已绑定手机扫码登录");
     limit(req);

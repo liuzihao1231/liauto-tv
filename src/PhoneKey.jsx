@@ -70,28 +70,69 @@ export function PhoneKey({ code, digits, token }) {
     [error, setError] = useState(""),
     [done, setDone] = useState(null),
     [busy, setBusy] = useState(false);
+  const [stopped, setStopped] = useState(false);
   useEffect(() => {
-    (async () => {
-      if (!window.isSecureContext) throw new Error("请使用 HTTPS 页面扫码");
-      if (token) setReady(await api("/api/pair/invitation", { token }));
-      else setReady({ key: await deviceKey() });
-    })().catch((err) => setError(err.message));
-  }, [token]);
+    let active = true;
+    let started = false;
+    async function start() {
+      if (!active || started || document.visibilityState !== "visible") return;
+      started = true;
+      try {
+        if (!window.isSecureContext || window.top !== window.self)
+          throw new Error("请直接扫描屏幕上的二维码");
+        if (token) {
+          setReady(await api("/api/pair/invitation", { token }));
+          return;
+        }
+        if (document.referrer && new URL(document.referrer).origin !== location.origin) {
+          throw new Error("请用微信直接扫描面前的登录码，勿打开他人转发的链接。");
+        }
+        const key = await deviceKey();
+        if (!key) {
+          setReady({ unbound: true });
+          return;
+        }
+        const signed = await proof(key, "liauto:login:" + code + ":0");
+        if (!active) return;
+        if (document.visibilityState !== "visible") {
+          started = false;
+          return;
+        }
+        const answer = await api("/api/pair/login", { code, remember: false, ...signed });
+        setDone(answer);
+        history.replaceState(null, "", location.pathname);
+      } catch (err) {
+        if (active) setError(err.message);
+      }
+    }
+    document.addEventListener("visibilitychange", start);
+    void start();
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", start);
+    };
+  }, [token, code]);
+  async function disconnect() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api("/api/pair/disconnect", { disconnect: done.disconnect });
+      setStopped(true);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function submit(event) {
     event.preventDefault();
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      let answer;
-      if (token) {
-        const key = await deviceKey(true);
-        answer = await api("/api/pair/bind", { token, ...(await proof(key, "liauto:bind:" + token)) });
-      } else {
-        const remember = new FormData(event.currentTarget).has("remember");
-        const signed = await proof(ready.key, "liauto:login:" + code + ":" + (remember ? 1 : 0));
-        answer = await api("/api/pair/login", { code, remember, ...signed });
-      }
+      const key = await deviceKey(true);
+      const answer = await api("/api/pair/bind", { token, ...(await proof(key, "liauto:bind:" + token)) });
       setDone(answer);
       history.replaceState(null, "", location.pathname);
     } catch (err) {
@@ -104,44 +145,46 @@ export function PhoneKey({ code, digits, token }) {
     <main className="login-shell">
       <section className="login phone-login">
         <Brand />
-        {done ? (
+        {stopped ? (
           <>
-            <h1>{token ? "绑定成功" : "已授权车机"}</h1>
-            <p>{token ? "现在请用这台手机的微信扫描车机登录码。" : "请回到车机，已自动进入绑定账户。"}</p>
-            {done.sponsor && <Sponsor sponsor={done.sponsor} />}
+            <h1>已退出这次登录</h1>
+            <p>手机绑定和其他设备的登录不受影响。</p>
           </>
+        ) : done ? (
+          token ? (
+            <>
+              <h1>绑定成功</h1>
+              <p>现在请用这台手机的微信扫描登录码。</p>
+            </>
+          ) : (
+            <>
+              <h1>已登录 · {done.account}</h1>
+              <div className="pair-match">
+                核对码 <strong>{digits}</strong>
+              </div>
+              <p>屏幕会自动进入你的账户。若不是你面前的设备，请立即退出。</p>
+              <button className="primary" disabled={busy} onClick={disconnect}>
+                {busy ? "正在退出…" : "退出这次登录"}
+              </button>
+              {done.sponsor && <Sponsor sponsor={done.sponsor} />}
+            </>
+          )
         ) : !ready ? (
-          <h1>{error ? "无法继续" : "正在验证…"}</h1>
-        ) : !token && !ready.key ? (
+          <h1>{error ? "无法继续" : token ? "正在验证…" : "正在自动登录…"}</h1>
+        ) : ready.unbound ? (
           <>
             <h1>这台手机还未绑定</h1>
-            <p>请先用微信扫描家庭后台或已绑定手机生成的绑定码，再扫描车机登录码。</p>
+            <p>请先用微信扫描家庭后台或已绑定手机生成的绑定码，再扫描登录码。</p>
           </>
         ) : (
           <form onSubmit={submit}>
-            {token ? (
-              <>
-                <h1>绑定这台手机</h1>
-                <div className="key-name">{ready.name}</div>
-                <p>以后扫码将直接进入这个账户，续播记录单独保存。请确认账户和邀请来源。</p>
-              </>
-            ) : (
-              <>
-                <h1>确认登录车机</h1>
-                <div className="pair-match">
-                  核对码 <strong>{digits}</strong>
-                </div>
-                <p>请确认数字与面前的车机一致。请勿授权他人转发的二维码。</p>
-                <label className="remember-device">
-                  <input type="checkbox" name="remember" />
-                  <span>
-                    记住这台车机<small>仅在信任的车机上勾选，有效期 90 天</small>
-                  </span>
-                </label>
-              </>
-            )}
+            <h1>绑定这台手机</h1>
+            <div className="key-name">{ready.name}</div>
+            <p>
+              绑定后，用微信扫描任意设备的登录码都会直接登录这个账户。只扫自己面前的屏幕，别打开他人发来的登录链接或二维码。
+            </p>
             <button className="primary" disabled={busy}>
-              {busy ? "正在验证…" : token ? "确认绑定" : "登录车机"}
+              {busy ? "正在验证…" : "确认绑定"}
             </button>
           </form>
         )}

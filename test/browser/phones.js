@@ -116,13 +116,12 @@ test("LAN invite, persistent device signing, authorization, delegation and revoc
   assert.equal(replay.statusCode, 410);
   await phone.close();
   phone = await mobile.newPage();
+  const captured = phone.waitForRequest((r) => r.url().endsWith("/api/pair/login"));
   await phone.goto(url + "/#pair=" + code);
+  await phone.getByText("已登录 · Home").waitFor();
   await phone.getByText(digits).waitFor();
   assert.equal(await phone.locator("input[type=password]").count(), 0);
-  await phone.getByRole("checkbox").check();
-  const captured = phone.waitForRequest((r) => r.url().endsWith("/api/pair/login"));
-  await phone.getByRole("button", { name: "登录车机" }).click();
-  await phone.getByText("已授权车机").waitFor();
+  assert.equal(await phone.getByRole("button", { name: "登录车机" }).count(), 0);
   await car.getByRole("button", { name: "换人扫码，当前是Home" }).waitFor();
   assert.equal(await car.getByText("谁在观看？").count(), 0);
   const current = await car.request.get(url + "/api/session");
@@ -150,6 +149,34 @@ test("LAN invite, persistent device signing, authorization, delegation and revoc
       .statusCode,
     403,
   );
+  assert.equal((await car.context().cookies())[0].expires, -1);
+  // The same phone can authorize another browser immediately. Revocation is per scan.
+  const another = await browser.newPage();
+  another.setDefaultTimeout(10000);
+  const started = another.waitForResponse((r) => r.url().endsWith("/api/pair/start"));
+  await another.goto(url);
+  const newCode = (await (await started).json()).code;
+  const otherTab = await mobile.newPage();
+  await otherTab.goto(url + "/#pair=" + newCode);
+  await otherTab.getByText("已登录 · Home").waitFor();
+  await another.getByRole("button", { name: "换人扫码，当前是Home" }).waitFor();
+  await otherTab.getByRole("button", { name: "退出这次登录" }).click();
+  await otherTab.getByText("已退出这次登录").waitFor();
+  await another.locator(".pair-qr svg").waitFor();
+  assert.equal((await (await car.request.get(url + "/api/session")).json()).account.id, bound.member);
+  // A different user's key must select a different account on the same screen.
+  const guest = await browser.newPage();
+  guest.setDefaultTimeout(9000);
+  const guestInvite = await registry.invite(null, "main");
+  await guest.goto(url + new URL(guestInvite.url).hash);
+  await guest.getByRole("button", { name: "确认绑定" }).click();
+  await guest.getByText("绑定成功").waitFor();
+  const fresh = another.waitForResponse((r) => r.url().endsWith("/api/pair/start"));
+  await another.reload();
+  await guest.goto("about:blank");
+  await guest.goto(url + "/#pair=" + (await (await fresh).json()).code);
+  await another.getByRole("button", { name: "换人扫码，当前是主档案" }).waitFor();
+  assert.equal((await (await another.request.get(url + "/api/session")).json()).account.id, "main");
   await phone.getByText("授权另一台手机").click();
   await phone.getByLabel("新账户名称").fill("Guest");
   await phone.getByRole("button", { name: "生成一次性绑定码" }).click();
@@ -157,7 +184,11 @@ test("LAN invite, persistent device signing, authorization, delegation and revoc
   assert.equal((await registry.list()).pending.length, 1);
   await computer.reload();
   computer.on("dialog", (dialog) => dialog.accept());
-  await computer.getByRole("button", { name: "撤销" }).click();
+  await computer
+    .locator(".mgr-record")
+    .filter({ hasText: "Home" })
+    .getByRole("button", { name: "撤销" })
+    .click();
   await computer.getByText(/已撤销绑定/).waitFor();
   assert.equal(await registry.has(bound.id), false);
   assert.equal((await registry.list()).pending.length, 0);

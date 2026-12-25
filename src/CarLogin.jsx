@@ -50,7 +50,7 @@ export function CarLogin({ onLogin, manual }) {
           return fail(err.message);
         setStatus("reconnect");
       }
-      timer = setTimeout(poll, 1500);
+      timer = setTimeout(poll, manual ? 1500 : 950);
     }
     setError("");
     setPair(null);
@@ -68,7 +68,7 @@ export function CarLogin({ onLogin, manual }) {
           if (left <= 0) return fail("二维码已过期");
           setSeconds(left);
         }, 1000);
-        timer = setTimeout(poll, 1500);
+        timer = setTimeout(poll, manual ? 1500 : 950);
       })
       .catch((err) => {
         if (active) fail(err.message);
@@ -110,8 +110,10 @@ export function CarLogin({ onLogin, manual }) {
             {error
               ? "请刷新二维码后重新扫码"
               : !manual && status === "waiting"
-                ? "用已绑定的手机打开微信扫一扫"
-                : messages[status]}
+                ? "用已绑定的手机扫码，自动进入你的账户"
+                : !manual && status === "scanned"
+                  ? "已扫码，正在识别账户…"
+                  : messages[status]}
           </p>
           {pair && !error && (
             <div className="pair-match">

@@ -560,6 +560,33 @@ function App() {
       document.removeEventListener("fullscreenchange", fullscreen);
     };
   }, []);
+  // Also clear an idle library or a buffered player when the phone signs it out.
+  useEffect(() => {
+    if (!session?.phoneOnly || !session.account) return;
+    let active = true,
+      checking = false;
+    async function check() {
+      if (checking || document.visibilityState !== "visible") return;
+      checking = true;
+      try {
+        const current = await api("/api/session", undefined, { signal: AbortSignal.timeout?.(8000) });
+        if (!active) return;
+        if (!current.account) window.dispatchEvent(new Event("signedout"));
+        else if (current.account.id !== session.account.id) location.reload();
+      } catch {
+        // A brief loss of connectivity must not interrupt offline playback.
+      } finally {
+        checking = false;
+      }
+    }
+    const timer = setInterval(check, 4000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [session]);
   async function prepare(video, mode = "auto", subtitle, autoStart = false) {
     const request = ++serial.current;
     const previous = selected?.id === video.id ? position.current : video.drama ? video.position : null;

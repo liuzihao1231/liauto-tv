@@ -6,9 +6,10 @@ const failure = (statusCode, message) => Object.assign(new Error(message), { sta
 
 // The QR only identifies a request. A separate, car-only secret is needed to
 // receive a session. Neither value is included in a server URL or access log.
-export function installPairing(app, { authenticate, signIn, discard, phones, now = Date.now }) {
+export function installPairing(app, { authenticate, signIn, discard, phones, disconnect, now = Date.now }) {
   const pending = new Map();
   const starts = new Map();
+  const claiming = new Map();
   function remove(code, entry) {
     if (!pending.delete(code)) return;
     if (entry.grant) void discard(entry.grant);
@@ -85,8 +86,20 @@ export function installPairing(app, { authenticate, signIn, discard, phones, now
       void discard(grant);
       throw expired();
     }
-    const extra = phones ? await phones.used(grant.phone) : {};
-    checkActive();
+    let extra;
+    try {
+      if (phones) {
+        extra = await phones.used(grant.phone);
+        // This handle can only end this scan, never claim or resume its session.
+        grant.disconnect = secret();
+        extra.disconnect = grant.disconnect;
+        extra.account = grant.account.name;
+      }
+      checkActive();
+    } catch (err) {
+      entry.status = "scanned";
+      throw err;
+    }
     entry.grant = grant;
     entry.status = "ready";
     return { ok: true, ...extra };
@@ -96,9 +109,27 @@ export function installPairing(app, { authenticate, signIn, discard, phones, now
     if (entry.status !== "ready") return { status: entry.status };
     // Consume synchronously before persisting the grant or issuing any cookie.
     pending.delete(req.body.code);
-    await signIn(req, reply, entry.grant);
-    return { status: "done" };
+    const grant = entry.grant;
+    if (grant.disconnect) claiming.set(grant.disconnect, grant);
+    try {
+      await signIn(req, reply, grant);
+      return { status: "done" };
+    } finally {
+      claiming.delete(grant.disconnect);
+    }
   });
+  if (phones)
+    route("disconnect", async (req) => {
+      const handle = req.body?.disconnect;
+      if (typeof handle !== "string" || !/^[A-Za-z0-9_-]{32}$/.test(handle)) throw expired();
+      for (const [code, entry] of pending) {
+        if (entry.grant?.disconnect === handle) remove(code, entry);
+      }
+      const grant = claiming.get(handle);
+      if (grant) grant.cancelled = true;
+      await disconnect(handle);
+      return { ok: true };
+    });
   route("cancel", async (req) => {
     const entry = lookup(req.body, true);
     remove(req.body.code, entry);
