@@ -4,6 +4,10 @@
 
 用已有的 Emby 账号登录，在一个页面里浏览 Emby 片库、本地视频和可选的红果短剧。
 
+**想安装红果短剧？** 直接看 [红果安装教程（首次部署、已有播放器加装、AI 代装）](docs/hongguo.md)。默认只启动播放器。**短剧猫（ShortDramaCat）** 提供在线剧目，仍需 Emby 登录，无需把短剧下载到 Emby，也无需刮削。
+
+> **已有默认部署的 x86_64 NAS** 在 `.env` 中启用 `COMPOSE_PROFILES=drama` 和 `DRAMA_URL=http://shortdrama:9587`，再执行 `sh hongguo-cat/download.sh && docker compose up -d --build`。启动后运行 `sh hongguo-cat/check.sh` 验证。手机密钥模式请按教程保留附加 Compose 文件。
+
 这是独立的社区项目，与理想汽车及相关媒体平台没有隶属或合作关系。**请在安全停车后使用**，仅播放你有权访问的内容。
 
 ![Emby 的 HLS 播放界面，顶部可选择字幕和播放方式](docs/screenshots/emby.jpg)
@@ -57,15 +61,17 @@
 
 ## 用 Docker Compose 启动
 
-需要 Docker Compose v2 和一个可从容器访问的 Emby 服务。首次构建需要访问 npm、GitHub 和基础镜像源。
+需要 Docker Compose v2 和一个可从容器访问的 Emby 服务。首次构建需要访问 npm、PyPI、GitHub 和基础镜像源。
 
 ```sh
 git clone https://github.com/liuzihao1231/liauto-tv.git
 cd liauto-tv
-cp .env.example .env
+test -f .env || cp .env.example .env
 ```
 
 编辑 `.env`，至少填写 `EMBY_URL`，例如 `http://emby.lan:8096`。如果 Emby 在宿主机上，请填写容器能访问的地址。账号密码在登录页输入，不要写进配置文件。
+
+如果要一起安装红果，请先完成下方的 [红果短剧安装](#红果短剧安装)，跳过这里的默认启动命令。
 
 ```sh
 docker compose up -d --build
@@ -73,6 +79,27 @@ docker compose ps
 ```
 
 在部署机器上打开 [http://127.0.0.1:8088](http://127.0.0.1:8088)，登录并选择头像，再选择影片，等到提示已加载再点击画面。再次点击可暂停或继续。
+
+### 红果短剧安装
+
+[完整教程和故障排查](docs/hongguo.md) · [短剧猫上游项目](https://github.com/kiroswu/hongguo-shortdramabox)
+
+以下步骤适用于 x86_64 NAS 和默认 Compose 配置。先填好 `EMBY_URL`，再在项目根目录的 `.env` 中启用这两行。已开启手机密钥登录或已有独立短剧服务时，请按完整教程对应分支操作。
+
+```dotenv
+COMPOSE_PROFILES=drama
+DRAMA_URL=http://shortdrama:9587
+```
+
+在项目根目录执行以下命令。下载脚本会校验上游 v0.9.11 文件，仓库不含第三方程序或片源。请遵守上游的非商业用途限制。
+
+```sh
+sh hongguo-cat/download.sh &&
+docker compose up -d --build &&
+docker compose ps
+```
+
+等 `player` 和 `shortdrama` 都在运行后，执行 `sh hongguo-cat/check.sh`。检查通过后，登录播放器，选择头像，点「红果短剧」并试播一集。无需对外开放 9587 端口。
 
 ### 用车机访问
 
@@ -179,18 +206,9 @@ Compose 默认要求 Emby 账号具备远程访问权限。原画直放建议使
 
 ### 短剧
 
-播放器通过单独部署的 [短剧猫](https://github.com/kiroswu/hongguo-shortdramabox) 获取列表和播放信息。仓库不包含第三方程序、片源或账号。使用前请阅读上游的使用说明和非商业用途限制。以下辅助脚本适用于 Linux x86_64 容器，需要 curl 及 sha256sum 或 shasum。
+安装步骤见 [红果短剧安装](#红果短剧安装)，已有服务和手机密钥模式见 [分步教程](docs/hongguo.md)。
 
-```sh
-sh hongguo-cat/download.sh
-```
-
-脚本会下载并校验固定的 v0.9.11 发布文件。在 `.env` 中取消以下两行的注释，然后重新执行 `docker compose up -d --build`。
-
-```dotenv
-COMPOSE_PROFILES=drama
-DRAMA_URL=http://shortdrama:9587
-```
+#### 短剧续播与缓存
 
 短剧进度按 Emby 账号和家庭成员分别保存。播放中每 5 秒保存一次，暂停、返回片库或页面切到后台时也会尝试保存。播完一集后，记录会移到下一集开头。没有可播放的下一集时，这部剧会从“继续观看”中移除。预缓存不会更新进度。
 
