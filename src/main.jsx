@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Events } from "@libmedia/avplayer";
 import { CanvasPlayer } from "./CanvasPlayer";
 import { formatTime } from "./formatTime";
+import { stallMonitor, nextRecovery } from "./recovery";
 import { playbackClock } from "./playbackClock";
 import "./styles.css";
 import { api, selectMember } from "./api";
@@ -27,6 +28,7 @@ function LibmediaPlayer({
   playId,
   position = 0,
   onPosition,
+  onRecover,
   rate,
   preLoadTime,
   autoStart,
@@ -67,6 +69,17 @@ function LibmediaPlayer({
     let lastTime = position;
     let lastSent = 0;
     let jumping = false;
+    let recovering = false;
+    let wantsPlayback = !!autoStart;
+    let startup = performance.now();
+    const stalled = stallMonitor();
+    function recover() {
+      if (disposed || recovering || stopped) return;
+      recovering = true;
+      const heard = player.outputClock?.position;
+      const resume = startedRef.current && !jumping && Number.isFinite(heard) ? heard : lastTime;
+      onRecover(Math.max(0, Math.round(resume)), wantsPlayback, startedRef.current);
+    }
     function report(event) {
       if (stopped || !startedRef.current) return;
       if (saveProgress) {
@@ -129,7 +142,19 @@ function LibmediaPlayer({
     const clock = setInterval(() => {
       const active = playing && !startingRef.current && !draggingRef.current && !jumping && !document.hidden;
       const audio = player.outputClock;
-      if (saveProgress && active) {
+      if (disposed || recovering || stopped) return;
+      const now = performance.now();
+      const visible = !document.hidden && !audio?.interrupted;
+      if (!visible) startup = now;
+      if (visible && (!readyRef.current || startingRef.current || jumping) && now - startup > 30000)
+        return recover();
+      if (active && visible && !audio?.seeking && !audio?.paused && !audio?.ended) {
+        const time = Number(player.currentTime);
+        const remaining = Number(player.getDuration()) - time;
+        if (stalled(now, remaining > 500 || !player.getDuration(), player.getStats(), time, !!audio?.waiting))
+          return recover();
+      } else stalled(now, false);
+      if (saveProgress && active && !audio?.seeking) {
         // A prebuffered short clip may emit very few decoder time events.
         if (audio && !audio.ended) {
           lastTime = audio.position;
@@ -158,7 +183,13 @@ function LibmediaPlayer({
       player.on(Events.PLAYING, () => setMessage(""));
       player.on(Events.FIRST_VIDEO_RENDERED, () => setMessage(""));
       player.on(Events.TIME, (timestamp) => {
-        if (disposed || draggingRef.current || !startedRef.current || (saveProgress && player.outputClock))
+        if (
+          disposed ||
+          jumping ||
+          draggingRef.current ||
+          !startedRef.current ||
+          (saveProgress && player.outputClock)
+        )
           return;
         lastTime = Math.max(0, Number(timestamp));
         setCurrentTime(lastTime);
@@ -167,6 +198,7 @@ function LibmediaPlayer({
       });
       player.on(Events.SEEKING, () => {
         jumping = true;
+        startup = performance.now();
         sample(performance.now(), false);
         setSeeking(true);
       });
@@ -175,7 +207,7 @@ function LibmediaPlayer({
         setSeeking(false);
       });
       player.on(Events.ENDED, () => {
-        if (disposed || stopped) return;
+        if (disposed || stopped || recovering) return;
         lastTime = Number(player.getDuration()) || lastTime;
         report(saveProgress ? "ended" : "stop");
         stopped = true;
@@ -183,7 +215,7 @@ function LibmediaPlayer({
         if (onEnded?.()) return;
         setMessage("播放完毕，点击重播");
       });
-      player.on(Events.ERROR, (error) => setMessage(`播放失败：${error?.message || error}`));
+      player.on(Events.ERROR, recover);
 
       setMessage("正在加载视频");
       await player.load(mediaUrl, { ext: ext || "m3u8", isLive: false, maxProbeDuration: 6 });
@@ -204,9 +236,7 @@ function LibmediaPlayer({
       else setMessage("已加载，点击画面开始播放");
     }
 
-    boot().catch((error) => {
-      if (!disposed) setMessage(`播放失败：${error.message}`);
-    });
+    boot().catch(recover);
 
     const onResize = () => {
       player.resize(container.clientWidth, container.clientHeight);
@@ -216,6 +246,8 @@ function LibmediaPlayer({
       if (disposed || !readyRef.current || startingRef.current) return;
 
       startingRef.current = true;
+      startup = performance.now();
+      wantsPlayback = !!player.outputClock?.interrupted || !playing;
       try {
         if (player.outputClock?.interrupted) {
           await player.resume();
@@ -255,7 +287,9 @@ function LibmediaPlayer({
         }
         setMessage(playing ? "" : "已暂停，点击继续");
       } catch (error) {
-        if (!disposed) setMessage(automatic ? "点击画面继续播放" : `播放失败：${error.message}`);
+        if (disposed) return;
+        if (error.name === "NotAllowedError" || player.isSuspended?.()) setMessage("点击画面继续播放");
+        else recover();
       } finally {
         startingRef.current = false;
       }
@@ -295,9 +329,11 @@ function LibmediaPlayer({
     draggingRef.current = false;
     setSeekTime(targetTime);
     setCurrentTime(targetTime);
+    onPosition.current = targetTime;
     setSeeking(true);
     try {
       await player.seek(BigInt(Math.round(targetTime)));
+      if (playerRef.current === player) onPosition.current = targetTime;
     } catch (error) {
       setSeeking(false);
       setMessage(`跳转失败：${error.message}`);
@@ -525,6 +561,7 @@ function App() {
   const [alignment, align] = useState(0);
   const [rate, setRate] = useState(savedRate);
   const [bufferStatus, setBufferStatus] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [buffer] = useState(() =>
     episodeBuffer((episode) => api("/api/drama/" + episode.series + "/" + episode.id + "/prepare", {})),
   );
@@ -587,14 +624,16 @@ function App() {
       document.removeEventListener("visibilitychange", check);
     };
   }, [session]);
-  async function prepare(video, mode = "auto", subtitle, autoStart = false) {
+  async function prepare(video, mode = "auto", subtitle, autoStart = false, retry = {}) {
     const request = ++serial.current;
     const previous =
-      selected?.id === video.id ? position.current : video.drama || video.bili ? video.position : null;
+      retry.position ??
+      (selected?.id === video.id ? position.current : video.drama || video.bili ? video.position : null);
     setSaveError(false);
     setBufferStatus("");
     position.current = previous ?? 0;
     setSelected(video);
+    setAttempt(retry.attempt || 0);
     setPlayInfo(null);
     setError("");
     try {
@@ -612,6 +651,7 @@ function App() {
             bvid: video.bvid,
             page: video.page,
             quality: mode === "auto" ? 80 : Number(mode),
+            mp4Only: !!retry.mp4Only,
           })
         : video.drama
           ? await buffer.take(video)
@@ -622,8 +662,31 @@ function App() {
       position.current = previous ?? info.position ?? 0;
       setPlayInfo({ ...info, position: position.current, autoStart, request });
     } catch (err) {
-      if (request === serial.current) setError(err.message);
+      if (request !== serial.current) return;
+      if (retry.attempt && retry.attempt < 3 && ![401, 403, 404, 409, 422].includes(err.status)) {
+        await new Promise((resolve) => setTimeout(resolve, retry.attempt * 1000));
+        if (request === serial.current)
+          void prepare(video, mode, subtitle, autoStart, {
+            ...retry,
+            attempt: retry.attempt + 1,
+            mp4Only: true,
+          });
+      } else setError(err.message);
     }
+  }
+  function recover(time, resume, started) {
+    if (serial.current !== playInfo.request) return;
+    const retry = nextRecovery(attempt, playInfo.ext, started);
+    if (!retry) {
+      serial.current++;
+      setPlayInfo(null);
+      setError("自动恢复未成功，已保留播放位置。请检查网络后重试。");
+      return;
+    }
+    void prepare(selected, selected.bili ? playInfo.quality : playInfo.mode, playInfo.subtitle, resume, {
+      ...retry,
+      position: time,
+    });
   }
   function switchEpisode(step) {
     const episode = neighbor(selected, step);
@@ -724,13 +787,27 @@ function App() {
                 <select
                   aria-label="B 站清晰度"
                   value={playInfo.quality}
-                  onChange={(e) => prepare(selected, e.target.value)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    prepare(
+                      selected,
+                      value === "auto" || value === "mp4" ? "auto" : value,
+                      undefined,
+                      false,
+                      { mp4Only: value === "mp4" || (value !== "auto" && playInfo.ext === "mp4") },
+                    );
+                  }}
                 >
                   {playInfo.qualities.map((q) => (
                     <option key={q.id} value={q.id}>
-                      {q.name}
+                      {playInfo.ext === "mpd" ? "DASH" : "MP4"} · {q.name}
                     </option>
                   ))}
+                  {playInfo.ext === "mpd" ? (
+                    <option value="mp4">切换到 MP4</option>
+                  ) : (
+                    <option value="auto">重试 DASH</option>
+                  )}
                 </select>
               )}
               {(selected.drama || selected.bili) && (
@@ -826,6 +903,7 @@ function App() {
                 playId={playInfo.playId}
                 position={playInfo.position}
                 onPosition={position}
+                onRecover={recover}
                 alignment={alignment}
                 align={selected.drama ? align : undefined}
                 rate={selected.drama || selected.bili ? rate : 1}
@@ -845,7 +923,12 @@ function App() {
               />
             ) : (
               <div className="empty-state">
-                {error || (selected.drama ? "正在准备短剧，首次播放需要转码…" : "正在加载视频…")}
+                {error ||
+                  (attempt
+                    ? "正在恢复播放（" + attempt + "/3）…"
+                    : selected.drama
+                      ? "正在准备短剧，首次播放需要转码…"
+                      : "正在加载视频…")}
                 {error && (
                   <button
                     className="fullscreen-button"

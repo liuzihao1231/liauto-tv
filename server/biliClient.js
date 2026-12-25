@@ -1,3 +1,4 @@
+import { dashSource } from "./dash.js";
 import { Readable } from "node:stream";
 
 export const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode });
@@ -71,7 +72,10 @@ function cookies(response, seed = {}) {
 }
 function sources(entry) {
   const urls = [];
-  for (const raw of [entry.url, ...(entry.backup_url || [])]) {
+  for (const raw of [
+    entry.url ?? entry.baseUrl ?? entry.base_url,
+    ...(entry.backup_url ?? entry.backupUrl ?? []),
+  ]) {
     try {
       const u = new URL(raw);
       if (u.protocol !== "https:" || u.username || u.password) continue;
@@ -114,6 +118,39 @@ export function biliClient(request = fetch) {
     const r = await get(www, { headers: headers() });
     await r.body?.cancel();
     return cookies(r);
+  }
+  // Require the exact interval. An ignored Range would otherwise join an
+  // entire track onto the preceding fragment and break the decode timeline.
+  async function fragment(urls, { from, to }, index = false) {
+    for (const url of urls) {
+      let r;
+      try {
+        r = await get(url, {
+          headers: { ...headers(), "Accept-Encoding": "identity", Range: "bytes=" + from + "-" + to },
+          signal: AbortSignal.timeout(index ? 4500 : 25000),
+        });
+        const size = to - from + 1;
+        if (
+          r.status === 206 &&
+          r.headers.get("content-range")?.startsWith("bytes " + from + "-" + to + "/") &&
+          Number(r.headers.get("content-length")) === size &&
+          /^(?:video\/mp4|audio\/mp4|application\/octet-stream)\b/i.test(r.headers.get("content-type") || "")
+        ) {
+          if (!index) return r.body;
+          const bytes = Buffer.from(await r.arrayBuffer());
+          if (bytes.length === size) return bytes;
+        }
+      } catch {
+        /* another CDN may still be available */
+      }
+      await r?.body?.cancel().catch(() => {});
+    }
+    throw fail(502, "B 站分段加载失败");
+  }
+  function sendStream(body, reply) {
+    const stream = Readable.fromWeb(body);
+    reply.raw.once("close", () => stream.destroy());
+    return reply.send(stream);
   }
   return {
     visit,
@@ -175,11 +212,28 @@ export function biliClient(request = fetch) {
       const items = rows.map(card).filter(Boolean);
       return { items: [...new Map(items.map((i) => [i.id, i])).values()], next };
     },
-    async prepare(bvid, page, qn, jar) {
+    async prepare(bvid, page, qn, jar, mp4Only = false) {
       const info = await read("web-interface/view", { bvid }, jar);
       const parts = (info.pages || []).map((p) => ({ page: p.page, name: clean(p.part), cid: p.cid }));
       const part = parts.find((p) => p.page === page);
       if (!part || info.bvid !== bvid) throw fail(404, "找不到这个分 P");
+      const partsList = parts.map(({ name, page }) => ({ name, page }));
+      if (!mp4Only) {
+        try {
+          const d = await read("player/playurl", { bvid, cid: part.cid, fnval: 16, fnver: 0, qn }, jar);
+          if (d.dash && !d.is_preview && !d.drm_tech_type) {
+            const source = await dashSource(d, qn, sources, (urls, index) => fragment(urls, index, true));
+            return {
+              ...source,
+              parts: partsList,
+              item: { ...card(info), page, id: bvid + "-" + page, duration: d.timelength },
+            };
+          }
+        } catch (err) {
+          if (err.statusCode === 409 || err.statusCode === 404) throw err;
+          // Some titles or networks expose only a progressive source.
+        }
+      }
       const data = await read("player/playurl", { bvid, cid: part.cid, fnval: 1, fnver: 0, qn }, jar);
       if (data.is_preview || !/^mp4/.test(data.format) || data.durl?.length !== 1)
         throw fail(422, "当前账号没有可用的 MP4 片源，请在 B 站 App 查看播放权限");
@@ -195,8 +249,17 @@ export function biliClient(request = fetch) {
         item,
         quality: data.quality,
         qualities,
-        parts: parts.map(({ name, page }) => ({ name, page })),
+        parts: partsList,
       };
+    },
+    async segment(track, index, reply) {
+      const bounds = track.segments[index];
+      if (!bounds) throw fail(404, "没有此分段");
+      const body = await fragment(track.urls, bounds);
+      reply
+        .type(track.codecs.startsWith("avc") ? "video/mp4" : "audio/mp4")
+        .header("Content-Length", bounds.to - bounds.from + 1);
+      return sendStream(body, reply);
     },
     async stream(urls, req, reply) {
       const range = req.headers.range;
@@ -226,9 +289,7 @@ export function biliClient(request = fetch) {
         reply.code(r.status).type("video/mp4").header("Accept-Ranges", "bytes");
         for (const name of ["content-length", "content-range"])
           if (r.headers.has(name)) reply.header(name, r.headers.get(name));
-        const stream = Readable.fromWeb(r.body);
-        reply.raw.once("close", () => stream.destroy());
-        return reply.send(stream);
+        return sendStream(r.body, reply);
       }
       throw fail(502, "B 站视频地址已失效，请重新打开视频");
     },

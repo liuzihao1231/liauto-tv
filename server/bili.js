@@ -1,3 +1,4 @@
+import { manifest } from "./dash.js";
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { historyRoot, listStore } from "./dramaHistory.js";
@@ -159,11 +160,12 @@ export function installBili(app, { key, origin, client = biliClient() }) {
     if (!bv(bvid)) throw fail(400, "请输入正确的 BV 号");
     const owner = member(req),
       grant = await load(owner);
-    const { urls, item, ...options } = await client.prepare(
+    const { urls, dash, item, ...options } = await client.prepare(
       bvid,
       number(page),
       number(quality, 127),
       await cookies(req, grant),
+      req.body.mp4Only === true,
     );
     const progress = progressKey(owner, grant);
     const previous = (await store.list(progress)).find((i) => i.id === item.id);
@@ -172,13 +174,22 @@ export function installBili(app, { key, origin, client = biliClient() }) {
     for (const [key, p] of plays) if (p.end <= now) plays.delete(key);
     while (plays.size >= 6) plays.delete(plays.keys().next().value);
     const id = ticket();
-    plays.set(id, { owner, version: grant?.version, progress, urls, item, end: now + 4 * 3600000 });
+    plays.set(id, {
+      owner,
+      version: grant?.version,
+      progress,
+      urls,
+      dash,
+      item,
+      quality: options.quality,
+      end: now + 4 * 3600000,
+    });
     return {
       ...options,
       biliId: id,
       position: previous?.position || 0,
-      ext: "mp4",
-      libmediaUrl: "/api/bili/play/" + id + "/media.mp4",
+      ext: dash ? "mpd" : "mp4",
+      libmediaUrl: "/api/bili/play/" + id + (dash ? "/stream.mpd" : "/media.mp4"),
     };
   });
   async function active(req) {
@@ -193,9 +204,72 @@ export function installBili(app, { key, origin, client = biliClient() }) {
       throw fail(410, "播放已过期，请重新打开");
     return play;
   }
+  // A paused tab may outlive its CDN links. Refresh once for both tracks.
+  // A different representation needs a new decoder, never splice it in here.
+  async function withRenewal(req, play, send) {
+    const previous = play.urls || play.dash;
+    try {
+      return await send();
+    } catch (error) {
+      if (error.statusCode !== 502 || req.raw.aborted) throw error;
+      if (!play.refresh && previous === (play.urls || play.dash)) {
+        if (Date.now() - play.lastRenewal < 30000) throw error;
+        play.lastRenewal = Date.now();
+        play.refresh = (async () => {
+          const grant = await load(play.owner);
+          if (grant?.version !== play.version) throw expired();
+          const next = await client.prepare(
+            play.item.bvid,
+            play.item.page,
+            play.quality,
+            await cookies(req, grant),
+            !!play.urls,
+          );
+          if (
+            next.quality !== play.quality ||
+            next.item.duration !== play.item.duration ||
+            !!next.dash !== !!play.dash
+          )
+            throw error;
+          if (play.dash) {
+            for (const type of ["audio", "video"]) {
+              const old = play.dash[type],
+                fresh = next.dash[type];
+              if (
+                old.codecs !== fresh.codecs ||
+                old.timescale !== fresh.timescale ||
+                JSON.stringify(old.segments) !== JSON.stringify(fresh.segments)
+              )
+                throw error;
+            }
+          }
+          play.dash = next.dash;
+          play.urls = next.urls;
+        })().finally(() => {
+          play.refresh = null;
+        });
+      }
+      await play.refresh;
+      await active(req);
+      return send();
+    }
+  }
   app.get("/api/bili/play/:id/media.mp4", async (req, reply) => {
     const play = await active(req);
-    return client.stream(play.urls, req, reply);
+    if (!play.urls) throw fail(404, "无此片源");
+    return withRenewal(req, play, () => client.stream(play.urls, req, reply));
+  });
+  app.get("/api/bili/play/:id/stream.mpd", async (req, reply) => {
+    const play = await active(req);
+    if (!play.dash) throw fail(404, "无此片源");
+    return reply.type("application/dash+xml").send(manifest(play.dash));
+  });
+  app.get("/api/bili/play/:id/:type/:part", async (req, reply) => {
+    const play = await active(req);
+    const { type, part } = req.params;
+    if (!play.dash || !["audio", "video"].includes(type) || !/^\d{1,5}\.m4s$/.test(part))
+      throw fail(404, "没有此分段");
+    return withRenewal(req, play, () => client.segment(play.dash[type], Number.parseInt(part, 10), reply));
   });
   post("play/:id/progress", async (req) => {
     const { item, progress } = await active(req);

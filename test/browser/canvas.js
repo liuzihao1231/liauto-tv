@@ -67,6 +67,24 @@ async function fixtures(dir) {
     "+faststart",
     "portrait.mp4",
   );
+  // Separate fMP4 audio and video tracks, local and deterministic.
+  ffmpeg(
+    "-i",
+    "clip.mp4",
+    "-map",
+    "0:v",
+    "-map",
+    "0:a",
+    "-c",
+    "copy",
+    "-f",
+    "dash",
+    "-seg_duration",
+    "2",
+    "-use_timeline",
+    "1",
+    "clip.mpd",
+  );
   const app = Fastify();
   await app.register(fastifyStatic, { root: resolve("dist"), wildcard: false });
   await app.register(fastifyStatic, { root: dir, prefix: "/fixtures/", decorateReply: false });
@@ -101,8 +119,11 @@ async function fixtures(dir) {
     next: "",
   }));
   app.post("/api/bili/prepare", async (req) => ({
-    libmediaUrl: "/fixtures/clip.mp4?p=" + req.body.page,
-    ext: "mp4",
+    libmediaUrl:
+      req.body.mp4Only || req.body.page === 2
+        ? "/fixtures/clip.mp4?p=" + req.body.page
+        : "/fixtures/clip.mpd",
+    ext: req.body.mp4Only || req.body.page === 2 ? "mp4" : "mpd",
     quality: 64,
     qualities: [{ id: 64, name: "720P" }],
     biliId: "test",
@@ -184,6 +205,15 @@ test("HLS, local MP4, Bilibili, short drama resume and auto-next render moving C
   const page = await browser.newPage();
   page.setDefaultTimeout(15000);
   await page.addInitScript(watchVideoElements);
+  await page.addInitScript(() => {
+    const Original = window.AudioWorkletNode;
+    window.AudioWorkletNode = class extends Original {
+      constructor(ctx, name, options) {
+        super(ctx, name, options);
+        if (name.includes("buffered-pcm")) window.currentPCM = this;
+      }
+    };
+  });
   await page.goto(url);
   const click = (text) => page.getByRole("button", { name: text, exact: true }).click();
   const panel = page.locator(".libmedia-player");
@@ -256,6 +286,21 @@ test("HLS, local MP4, Bilibili, short drama resume and auto-next render moving C
   await start();
   await checkFrames();
   await page.getByLabel("B 站倍速").selectOption("1.5");
+  const format = page.getByLabel("B 站清晰度").locator("option:checked");
+  assert.match(await format.textContent(), /DASH/);
+  for (const fallback of [false, true]) {
+    const refresh = page.waitForRequest((req) => req.url().endsWith("/api/bili/prepare"));
+    await page.evaluate(() => {
+      const node = window.currentPCM;
+      window.currentPCM = null;
+      node.onprocessorerror();
+    });
+    assert.equal((await refresh).postDataJSON().mp4Only, fallback);
+    await page.waitForFunction(() => !!window.currentPCM);
+    await checkFrames();
+    assert.match(await format.textContent(), fallback ? /MP4/ : /DASH/);
+    assert.equal(await page.getByLabel("B 站倍速").inputValue(), "1.5");
+  }
   await page.getByLabel("分 P").selectOption("2");
   await start();
   await checkFrames();
