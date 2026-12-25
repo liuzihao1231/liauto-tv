@@ -71,6 +71,16 @@ export function PhoneKey({ code, digits, token }) {
     [done, setDone] = useState(null),
     [busy, setBusy] = useState(false);
   const [stopped, setStopped] = useState(false);
+  // In-app QR scanners can set a cross-origin referrer. Require a visible
+  // confirmation before signing, never infer trust from the user agent.
+  const [confirmScreen, setConfirmScreen] = useState(() => {
+    if (token || !document.referrer) return false;
+    try {
+      return new URL(document.referrer).origin !== location.origin;
+    } catch {
+      return true;
+    }
+  });
   useEffect(() => {
     let active = true;
     let started = false;
@@ -84,14 +94,12 @@ export function PhoneKey({ code, digits, token }) {
           setReady(await api("/api/pair/invitation", { token }));
           return;
         }
-        if (document.referrer && new URL(document.referrer).origin !== location.origin) {
-          throw new Error("请用微信直接扫描面前的登录码，勿打开他人转发的链接。");
-        }
         const key = await deviceKey();
         if (!key) {
           setReady({ unbound: true });
           return;
         }
+        if (confirmScreen) return;
         const signed = await proof(key, "liauto:login:" + code + ":0");
         if (!active) return;
         if (document.visibilityState !== "visible") {
@@ -111,7 +119,7 @@ export function PhoneKey({ code, digits, token }) {
       active = false;
       document.removeEventListener("visibilitychange", start);
     };
-  }, [token, code]);
+  }, [token, code, confirmScreen]);
   async function disconnect() {
     if (busy) return;
     setBusy(true);
@@ -169,6 +177,17 @@ export function PhoneKey({ code, digits, token }) {
               {done.sponsor && <Sponsor sponsor={done.sponsor} />}
             </>
           )
+        ) : confirmScreen && !ready && !error ? (
+          <>
+            <h1>请核对面前的屏幕</h1>
+            <div className="pair-match">
+              核对码 <strong>{digits}</strong>
+            </div>
+            <p>只在你面前的登录页显示相同数字时确认。如果收到的是别人发来的链接或图片，请关闭此页。</p>
+            <button className="primary" onClick={() => setConfirmScreen(false)}>
+              数字一致，确认登录
+            </button>
+          </>
         ) : !ready ? (
           <h1>{error ? "无法继续" : token ? "正在验证…" : "正在自动登录…"}</h1>
         ) : ready.unbound ? (

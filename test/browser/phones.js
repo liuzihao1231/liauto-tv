@@ -162,9 +162,16 @@ test("LAN invite, persistent device signing, authorization, delegation and revoc
   another.setDefaultTimeout(10000);
   const started = another.waitForResponse((r) => r.url().endsWith("/api/pair/start"));
   await another.goto(url);
-  const newCode = (await (await started).json()).code;
+  const { code: newCode, digits: newDigits } = await (await started).json();
   const otherTab = await mobile.newPage();
-  await otherTab.goto(url + "/#pair=" + newCode);
+  let submitted = false;
+  otherTab.on("request", (r) => {
+    if (r.url().endsWith("/api/pair/login")) submitted = true;
+  });
+  await otherTab.goto(url + "/#pair=" + newCode, { referer: "https://scanner.example/" });
+  await otherTab.getByText(newDigits).waitFor();
+  assert.equal(submitted, false);
+  await otherTab.getByRole("button", { name: "数字一致，确认登录" }).click();
   await otherTab.getByText("已登录 · Home").waitFor();
   await another.getByRole("button", { name: "换人扫码，当前是Home" }).waitFor();
   await otherTab.getByRole("button", { name: "退出这次登录" }).click();
