@@ -23,7 +23,8 @@ export function installFamily(app) {
     if (
       !route.startsWith("/api/emby/") &&
       !route.startsWith("/api/drama/") &&
-      !route.startsWith("/api/bili/")
+      !route.startsWith("/api/bili/") &&
+      !route.startsWith("/api/tencent/")
     )
       return;
     const requested = req.headers["x-liauto-member"];

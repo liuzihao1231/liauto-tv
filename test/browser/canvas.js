@@ -96,7 +96,21 @@ async function fixtures(dir) {
     drama: true,
     family: true,
     bili: true,
+    tencent: true,
   }));
+  app.get("/api/tencent/items", async () => ({ items: [{ name: "TX show", id: "tx", cid: "test" }] }));
+  app.get("/api/tencent/details", async () => ({
+    name: "TX show",
+    cid: "test",
+    episodes: ["first", "second"],
+  }));
+  app.post("/api/tencent/prepare", async (req) => ({
+    ...media(req.body.vid === "first" ? "m3u8" : "mp4"),
+    txId: "tx",
+    quality: 720,
+    qualities: [{ id: 720, name: "720P" }],
+  }));
+  app.post("/api/tencent/play/tx/progress", async () => ({ ok: true }));
   let bound = false;
   app.get("/api/bili/account", async () => ({ name: bound ? "Test user" : null }));
   app.post("/api/bili/qr", async () => ({ id: "demo", url: "https://account.bilibili.com/example" }));
@@ -188,7 +202,7 @@ async function fixtures(dir) {
   return app;
 }
 
-test("HLS, local MP4, Bilibili, short drama resume and auto-next render moving Canvas frames without video elements", async (t) => {
+test("HLS, local MP4, Bilibili, Tencent Video, short drama resume and auto-next render moving Canvas frames without video elements", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "liauto-tv-"));
   const app = await fixtures(dir).catch(async (error) => {
     await rm(dir, { recursive: true, force: true });
@@ -305,6 +319,18 @@ test("HLS, local MP4, Bilibili, short drama resume and auto-next render moving C
   await start();
   await checkFrames();
   await page.getByLabel("B 站倍速").selectOption("1");
+  await click("返回片库");
+  await click("腾讯视频");
+  await page.locator(".bili .poster").filter({ hasText: "TX show" }).click();
+  await click("第 1 集");
+  await start();
+  await checkFrames();
+  await page.getByLabel("腾讯视频倍速").selectOption("2");
+  await click("选集");
+  await click("第 2 集");
+  await checkFrames();
+  assert.equal(await page.getByLabel("腾讯视频倍速").inputValue(), "2");
+  await page.getByLabel("腾讯视频倍速").selectOption("1");
   await click("返回片库");
   await click("本地视频");
   await page.locator(".poster").filter({ hasText: "MP4" }).click();

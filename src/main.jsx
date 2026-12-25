@@ -492,7 +492,12 @@ function EpisodePicker({ current, dismiss, play }) {
         if (e.target === e.currentTarget) dismiss();
       }}
     >
-      <section className="picker" role="dialog" aria-label="短剧选集" aria-modal="true">
+      <section
+        className="picker"
+        role="dialog"
+        aria-label={current.tencent ? "腾讯视频选集" : "短剧选集"}
+        aria-modal="true"
+      >
         <header>
           <strong>选集 · 共 {current.episodes.length} 集</strong>
           <button className="fullscreen-button" onClick={dismiss}>
@@ -628,7 +633,11 @@ function App() {
     const request = ++serial.current;
     const previous =
       retry.position ??
-      (selected?.id === video.id ? position.current : video.drama || video.bili ? video.position : null);
+      (selected?.id === video.id
+        ? position.current
+        : video.drama || video.bili || video.tencent
+          ? video.position
+          : null);
     setSaveError(false);
     setBufferStatus("");
     position.current = previous ?? 0;
@@ -646,18 +655,24 @@ function App() {
         video = { ...items[index], episodes: items, episodeIndex: index };
         setSelected(video);
       }
-      const info = video.bili
-        ? await api("/api/bili/prepare", {
-            bvid: video.bvid,
-            page: video.page,
-            quality: mode === "auto" ? 80 : Number(mode),
-            mp4Only: !!retry.mp4Only,
+      const info = video.tencent
+        ? await api("/api/tencent/prepare", {
+            cid: video.cid,
+            vid: video.vid,
+            quality: mode === "auto" ? 0 : Number(mode),
           })
-        : video.drama
-          ? await buffer.take(video)
-          : video.local
-            ? await api("/api/videos/" + video.id + "/prepare", {})
-            : await api("/api/emby/prepare/" + video.id, { mode, subtitle });
+        : video.bili
+          ? await api("/api/bili/prepare", {
+              bvid: video.bvid,
+              page: video.page,
+              quality: mode === "auto" ? 80 : Number(mode),
+              mp4Only: !!retry.mp4Only,
+            })
+          : video.drama
+            ? await buffer.take(video)
+            : video.local
+              ? await api("/api/videos/" + video.id + "/prepare", {})
+              : await api("/api/emby/prepare/" + video.id, { mode, subtitle });
       if (request !== serial.current) return;
       position.current = previous ?? info.position ?? 0;
       setPlayInfo({ ...info, position: position.current, autoStart, request });
@@ -683,10 +698,16 @@ function App() {
       setError("自动恢复未成功，已保留播放位置。请检查网络后重试。");
       return;
     }
-    void prepare(selected, selected.bili ? playInfo.quality : playInfo.mode, playInfo.subtitle, resume, {
-      ...retry,
-      position: time,
-    });
+    void prepare(
+      selected,
+      selected.bili || selected.tencent ? playInfo.quality : playInfo.mode,
+      playInfo.subtitle,
+      resume,
+      {
+        ...retry,
+        position: time,
+      },
+    );
   }
   function switchEpisode(step) {
     const episode = neighbor(selected, step);
@@ -715,13 +736,15 @@ function App() {
     return <Family current={member?.id} choose={choose} logout={logout} />;
   const personalEmby = !!playInfo?.playId && member && member.id !== "main";
   function saveProgress(progress) {
-    const path = selected.bili
-      ? "/api/bili/play/" + playInfo.biliId + "/progress"
-      : selected.drama
-        ? "/api/drama/" + selected.series + "/" + selected.id + "/progress"
-        : "/api/emby/play/" + playInfo.playId + "/report";
+    const path = selected.tencent
+      ? "/api/tencent/play/" + playInfo.txId + "/progress"
+      : selected.bili
+        ? "/api/bili/play/" + playInfo.biliId + "/progress"
+        : selected.drama
+          ? "/api/drama/" + selected.series + "/" + selected.id + "/progress"
+          : "/api/emby/play/" + playInfo.playId + "/report";
     const body =
-      selected.drama || selected.bili
+      selected.drama || selected.bili || selected.tencent
         ? progress
         : { ...progress, event: progress.ended ? "stop" : "progress" };
     const saved = api(path, body, { keepalive: true }).then(
@@ -763,6 +786,19 @@ function App() {
               )}
             </div>
             <div className="playback-controls">
+              {selected.tencent && playInfo?.qualities && (
+                <select
+                  aria-label="腾讯视频清晰度"
+                  value={playInfo.quality}
+                  onChange={(e) => prepare(selected, e.target.value)}
+                >
+                  {playInfo.qualities.map((q) => (
+                    <option value={q.id} key={q.id}>
+                      {playInfo.ext === "mp4" ? "MP4" : "HLS"} · {q.name}
+                    </option>
+                  ))}
+                </select>
+              )}
               {selected.bili && playInfo?.parts?.length > 1 && (
                 <select
                   className="bili-parts"
@@ -810,9 +846,9 @@ function App() {
                   )}
                 </select>
               )}
-              {(selected.drama || selected.bili) && (
+              {(selected.drama || selected.bili || selected.tencent) && (
                 <select
-                  aria-label={selected.bili ? "B 站倍速" : "短剧倍速"}
+                  aria-label={selected.tencent ? "腾讯视频倍速" : selected.bili ? "B 站倍速" : "短剧倍速"}
                   value={rate}
                   onChange={(event) => {
                     const value = Number(event.target.value);
@@ -844,7 +880,7 @@ function App() {
                     </button>
                   );
                 })}
-              {selected.drama && (
+              {(selected.drama || (selected.tencent && selected.episodes?.length > 1)) && (
                 <button
                   className="fullscreen-button"
                   disabled={!selected.episodes}
@@ -869,7 +905,7 @@ function App() {
                   ))}
                 </select>
               )}
-              {!selected.bili && !selected.local && !selected.drama && (
+              {!selected.tencent && !selected.bili && !selected.local && !selected.drama && (
                 <select
                   aria-label="播放方式"
                   value={playInfo?.mode || "auto"}
@@ -906,10 +942,14 @@ function App() {
                 onRecover={recover}
                 alignment={alignment}
                 align={selected.drama ? align : undefined}
-                rate={selected.drama || selected.bili ? rate : 1}
+                rate={selected.drama || selected.bili || selected.tencent ? rate : 1}
                 preLoadTime={selected.drama ? 60 : 40}
                 autoStart={playInfo.autoStart}
-                saveProgress={selected.drama || selected.bili || personalEmby ? saveProgress : undefined}
+                saveProgress={
+                  selected.drama || selected.bili || selected.tencent || personalEmby
+                    ? saveProgress
+                    : undefined
+                }
                 onStarted={
                   selected.drama
                     ? () => {

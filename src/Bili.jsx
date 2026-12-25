@@ -92,7 +92,7 @@ function Binding({ member, close, complete }) {
   );
 }
 const tabs = { feed: "推荐", popular: "热门", resume: "本站续播", history: "B 站历史" };
-function Tile({ item, select }) {
+export function Tile({ item, select }) {
   const [broken, setBroken] = useState(false);
   return (
     <button className="poster" onClick={() => select(item)}>

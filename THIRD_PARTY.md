@@ -8,6 +8,7 @@
 | [React](https://github.com/facebook/react)、[Vite](https://github.com/vitejs/vite)、[Fastify](https://github.com/fastify/fastify) | 界面、构建和 HTTP 服务。各 npm 包版本、来源和许可信息见 [package-lock.json](package-lock.json)。 |
 | [qrcode.react](https://github.com/zpao/qrcode.react) | 车机端离线生成二维码。包含 Project Nayuki 的 QR Code Generator，许可见下文。 |
 | [FFmpeg](https://ffmpeg.org/) | 容器构建时由 Debian 包管理器安装，用于转码。许可取决于实际构建配置，可在容器内查看 `ffmpeg -L`。 |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) 和 [PyCryptodome](https://www.pycryptodome.org/) | Python 环境中的腾讯视频公开片源信息提取依赖。由 Docker 构建安装，保留各包的许可与声明。 |
 | [Emby](https://emby.media/) | 部署者提供的独立媒体服务。 |
 | [短剧猫 v0.9.11](https://github.com/kiroswu/hongguo-shortdramabox/releases/tag/v0.9.11) | 可选的独立服务。下载脚本获取上游发布的 Linux x86_64 程序。请遵守[上游说明](https://github.com/kiroswu/hongguo-shortdramabox#readme)中的非商业用途限制。 |
 

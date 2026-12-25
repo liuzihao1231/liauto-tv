@@ -1,3 +1,4 @@
+import { Tencent } from "./Tencent";
 import { Bili } from "./Bili";
 import { Portrait } from "./Family";
 import React, { useEffect, useState } from "react";
@@ -26,6 +27,7 @@ const names = {
   latest: "最近入库",
   drama: "红果短剧",
   bili: "B 站",
+  tencent: "腾讯视频",
   resume: "继续观看",
   libraries: "媒体库",
   local: "本地视频",
@@ -100,7 +102,7 @@ export function Library({ session, revision, lastSave, select, logout, member, s
   };
   const heading = parent?.name || (search ? "搜索结果" : names[view]);
   useEffect(() => {
-    if (view === "bili") return;
+    if (view === "bili" || view === "tencent") return;
     const controller = new AbortController();
     const query = new URLSearchParams({
       view,
@@ -178,13 +180,15 @@ export function Library({ session, revision, lastSave, select, logout, member, s
         <nav aria-label="视频来源">
           {Object.entries(names)
             .filter(([key]) =>
-              key === "bili"
-                ? session.bili
-                : key === "local"
-                  ? session.local
-                  : key === "drama"
-                    ? session.drama
-                    : session.enabled,
+              key === "tencent"
+                ? session.tencent
+                : key === "bili"
+                  ? session.bili
+                  : key === "local"
+                    ? session.local
+                    : key === "drama"
+                      ? session.drama
+                      : session.enabled,
             )
             .map(([key, title]) => (
               <button
@@ -219,7 +223,9 @@ export function Library({ session, revision, lastSave, select, logout, member, s
           </div>
         )}
       </aside>
-      {view === "bili" ? (
+      {view === "tencent" ? (
+        <Tencent key={member.id} member={member} revision={revision} lastSave={lastSave} select={select} />
+      ) : view === "bili" ? (
         <Bili key={member.id} member={member} revision={revision} lastSave={lastSave} select={select} />
       ) : (
         <section className="catalog">

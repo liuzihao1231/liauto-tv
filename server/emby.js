@@ -1,3 +1,4 @@
+import { installTencent } from "./tencent.js";
 import { installBili } from "./bili.js";
 import { readFileSync } from "node:fs";
 import { phoneRegistry } from "./phones.js";
@@ -83,7 +84,11 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
   const clearCookie = "liauto_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0";
   const profile = (s) => ({
     enabled: !!baseUrl,
-    ...(phones ? { pairing: true, phoneOnly: true, bili: true } : unlock ? { pairing: true } : {}),
+    ...(phones
+      ? { pairing: true, phoneOnly: true, bili: true, tencent: true }
+      : unlock
+        ? { pairing: true }
+        : {}),
     family: !!s,
     drama: !!(baseUrl && process.env.DRAMA_URL),
     user: s?.account?.name || s?.name || null,
@@ -152,6 +157,7 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
       !route.startsWith("/api/emby/") &&
       !route.startsWith("/api/drama/") &&
       !route.startsWith("/api/bili/") &&
+      !route.startsWith("/api/tencent/") &&
       route !== "/api/profiles" &&
       route !== "/api/profiles/:id/avatar"
     )
@@ -165,6 +171,7 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
       key: Buffer.from(JSON.parse(readFileSync(process.env.PHONE_SECRET_FILE, "utf8")).key, "base64"),
       origin: root,
     });
+  if (phones) installTencent(app, { origin: root });
   installDrama(app, process.env.DRAMA_URL);
 
   const endpoint = (path, query = {}) => new URL(root + path + "?" + new URLSearchParams(query));
