@@ -97,13 +97,9 @@ async function fixtures(dir) {
     family: true,
     bili: true,
     tencent: true,
-    iqiyi: true,
   }));
-  app.get("/api/tencent/items", async () => ({ items: [{ name: "TX show", id: "tx", cid: "test" }] }));
-  app.get("/api/tencent/details", async () => ({
-    name: "TX show",
-    cid: "test",
-    episodes: ["first", "second"],
+  app.get("/api/tencent/items", async () => ({
+    items: [{ name: "TX show", id: "tx", vid: "first", tencent: true }],
   }));
   app.post("/api/tencent/prepare", async (req) => ({
     ...media(req.body.vid === "first" ? "m3u8" : "mp4"),
@@ -112,13 +108,6 @@ async function fixtures(dir) {
     qualities: [{ id: 720, name: "720P" }],
   }));
   app.post("/api/tencent/play/tx/progress", async () => ({ ok: true }));
-  app.get("/api/iqiyi/items", async () => ({ items: [{ name: "IQ sample", id: "iq", vid: "v_demo123" }] }));
-  app.get("/api/iqiyi/details", async () => ({ name: "IQ sample", cid: "", episodes: ["v_demo123"] }));
-  app.post("/api/iqiyi/prepare", async (req) => {
-    assert.equal(req.body.line, "lx");
-    return { ...media("m3u8"), txId: "iq", quality: 0, qualities: [{ id: 0, name: "LX" }] };
-  });
-  app.post("/api/iqiyi/play/iq/progress", async () => ({ ok: true }));
   let bound = false;
   app.get("/api/bili/account", async () => ({ name: bound ? "Test user" : null }));
   app.post("/api/bili/qr", async () => ({ id: "demo", url: "https://account.bilibili.com/example" }));
@@ -210,7 +199,7 @@ async function fixtures(dir) {
   return app;
 }
 
-test("HLS, local MP4, Bilibili, Tencent Video, iQIYI, short drama resume and auto-next render moving Canvas frames without video elements", async (t) => {
+test("HLS, local MP4, Bilibili, Tencent Video, short drama resume and auto-next render moving Canvas frames without video elements", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "liauto-tv-"));
   const app = await fixtures(dir).catch(async (error) => {
     await rm(dir, { recursive: true, force: true });
@@ -330,26 +319,13 @@ test("HLS, local MP4, Bilibili, Tencent Video, iQIYI, short drama resume and aut
   await click("返回片库");
   await click("腾讯视频");
   await page.locator(".bili .poster").filter({ hasText: "TX show" }).click();
-  await click("第 1 集");
   await start();
   await checkFrames();
+  assert.equal(await page.locator("iframe,video").count(), 0);
   await page.getByLabel("腾讯视频倍速").selectOption("2");
-  await click("选集");
-  await click("第 2 集");
   await checkFrames();
   assert.equal(await page.getByLabel("腾讯视频倍速").inputValue(), "2");
   await page.getByLabel("腾讯视频倍速").selectOption("1");
-  const requestLX = page.waitForRequest((req) => req.url().endsWith("/api/tencent/prepare"));
-  await click("切换 LX");
-  assert.equal((await requestLX).postDataJSON().line, "lx");
-  await start();
-  await checkFrames();
-  await click("返回片库");
-  await click("爱奇艺");
-  await page.locator(".bili .poster").filter({ hasText: "IQ sample" }).click();
-  await start();
-  await checkFrames();
-  assert.equal(await page.locator("video,iframe").count(), 0);
   await click("返回片库");
   await click("本地视频");
   await page.locator(".poster").filter({ hasText: "MP4" }).click();

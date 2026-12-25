@@ -85,7 +85,7 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
   const profile = (s) => ({
     enabled: !!baseUrl,
     ...(phones
-      ? { pairing: true, phoneOnly: true, bili: true, tencent: true, iqiyi: true }
+      ? { pairing: true, phoneOnly: true, bili: true, tencent: true }
       : unlock
         ? { pairing: true }
         : {}),
@@ -158,7 +158,6 @@ export function installEmby(app, baseUrl = process.env.EMBY_URL) {
       !route.startsWith("/api/drama/") &&
       !route.startsWith("/api/bili/") &&
       !route.startsWith("/api/tencent/") &&
-      !route.startsWith("/api/iqiyi/") &&
       route !== "/api/profiles" &&
       route !== "/api/profiles/:id/avatar"
     )

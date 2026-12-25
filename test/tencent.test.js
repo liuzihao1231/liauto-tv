@@ -53,7 +53,7 @@ test("Tencent media sessions, playlists and progress are scoped to the family me
   const source = tencentSource(
     async (url, opts) => {
       if (url.startsWith("https://m.v.qq.com/"))
-        return new Response('<title>【腾讯视频】 公开课</title>{"video_ids":["' + vid + '"]}');
+        return new Response('<title>【腾讯视频】 公开课</title>{"drm":"0","video_ids":["' + vid + '"]}');
       if (url === base) return new Response(hls);
       if (url.includes("clip.ts"))
         return new Response("media", { headers: { "Content-Type": "video/MP2T" } });
@@ -94,4 +94,50 @@ test("Tencent does not follow a CDN redirect to an unrelated host", async () => 
   );
   await assert.rejects(source.prepare({ cid, vid }), (e) => e.statusCode === 422);
   assert.deepEqual(seen, [base]);
+});
+
+test("Only available free clips are listed or playable, without an external resolver", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "free-tx-"));
+  const old = process.env.DRAMA_HISTORY_DIR;
+  process.env.DRAMA_HISTORY_DIR = dir;
+  const app = Fastify(),
+    viewer = { account: { id: "guest" }, uid: "test" };
+  t.after(async () => {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+    if (old === undefined) delete process.env.DRAMA_HISTORY_DIR;
+    else process.env.DRAMA_HISTORY_DIR = old;
+  });
+  app.addHook("onRequest", async (req) => {
+    req.member = "guest";
+    req.viewer = viewer;
+  });
+  const locked = "v1234567890",
+    broken = "b1234567890",
+    calls = [];
+  installTencent(app, {
+    origin: "test",
+    source: {
+      channel: async () => [locked, broken, vid].map((clip) => ({ clip })),
+      details: async ({ vid }) => ({ name: vid, publicClip: vid !== locked }),
+      prepare: async ({ vid }) => {
+        calls.push(vid);
+        if (vid === broken) throw Error("missing");
+        return { ext: "mp4", quality: 720, urls: ["private"] };
+      },
+    },
+  });
+  const get = async () => app.inject("/api/tencent/items?view=clips");
+  const list = await get();
+  assert.deepEqual(
+    list.json().items.map((i) => i.vid),
+    [vid],
+  );
+  assert.doesNotMatch(list.body, /private/);
+  const play = (payload) => app.inject({ method: "POST", url: "/api/tencent/prepare", payload });
+  assert.equal((await play({ vid: locked })).statusCode, 422);
+  assert.equal((await play({ vid, line: "lx" })).statusCode, 400);
+  assert.equal((await play({ vid })).statusCode, 200);
+  assert.deepEqual(calls.sort(), [broken, vid].sort());
+  assert.equal((await app.inject("/api/iqiyi/items")).statusCode, 404);
 });

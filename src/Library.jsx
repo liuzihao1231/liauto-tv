@@ -28,7 +28,6 @@ const names = {
   drama: "红果短剧",
   bili: "B 站",
   tencent: "腾讯视频",
-  iqiyi: "爱奇艺",
   resume: "继续观看",
   libraries: "媒体库",
   local: "本地视频",
@@ -103,7 +102,7 @@ export function Library({ session, revision, lastSave, select, logout, member, s
   };
   const heading = parent?.name || (search ? "搜索结果" : names[view]);
   useEffect(() => {
-    if (view === "bili" || view === "tencent" || view === "iqiyi") return;
+    if (view === "bili" || view === "tencent") return;
     const controller = new AbortController();
     const query = new URLSearchParams({
       view,
@@ -181,17 +180,15 @@ export function Library({ session, revision, lastSave, select, logout, member, s
         <nav aria-label="视频来源">
           {Object.entries(names)
             .filter(([key]) =>
-              key === "iqiyi"
-                ? session.iqiyi
-                : key === "tencent"
-                  ? session.tencent
-                  : key === "bili"
-                    ? session.bili
-                    : key === "local"
-                      ? session.local
-                      : key === "drama"
-                        ? session.drama
-                        : session.enabled,
+              key === "tencent"
+                ? session.tencent
+                : key === "bili"
+                  ? session.bili
+                  : key === "local"
+                    ? session.local
+                    : key === "drama"
+                      ? session.drama
+                      : session.enabled,
             )
             .map(([key, title]) => (
               <button
@@ -226,15 +223,8 @@ export function Library({ session, revision, lastSave, select, logout, member, s
           </div>
         )}
       </aside>
-      {view === "tencent" || view === "iqiyi" ? (
-        <Tencent
-          platform={view}
-          key={view + member.id}
-          member={member}
-          revision={revision}
-          lastSave={lastSave}
-          select={select}
-        />
+      {view === "tencent" ? (
+        <Tencent key={member.id} member={member} revision={revision} lastSave={lastSave} select={select} />
       ) : view === "bili" ? (
         <Bili key={member.id} member={member} revision={revision} lastSave={lastSave} select={select} />
       ) : (

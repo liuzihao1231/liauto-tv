@@ -59,5 +59,3 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
-LX 线路地址来自 [VipVideo 的公开线路目录](https://github.com/iodefog/VipVideo/blob/d1af95e737d38df20cd3a6d7cb786475cf4395cc/NewApp/shared/vlist.json)。本项目独立实现 HTTP 客户端，不分发该项目或解析站的播放器代码。第三方服务和媒体各自适用原有条款，详见 README。
