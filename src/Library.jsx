@@ -76,7 +76,7 @@ function Poster({ item, open }) {
   );
 }
 
-export function Library({ session, revision, lastSave, select, logout, member, switchMember }) {
+export function Library({ session, revision, lastSave, select, logout, member, switchMember, checkScreen }) {
   const [view, setView] = useState(session.enabled ? "latest" : "local");
   const [trail, setTrail] = useState([]);
   const [term, setTerm] = useState("");
@@ -199,6 +199,9 @@ export function Library({ session, revision, lastSave, select, logout, member, s
                 {title}
               </button>
             ))}
+          <button className="check-screen" onClick={checkScreen}>
+            车机检测
+          </button>
         </nav>
         {session.user && (
           <div className="profile">

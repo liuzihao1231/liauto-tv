@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Events } from "@libmedia/avplayer";
+import { car, CarScreen, PlayerFullscreen } from "./CarScreen.jsx";
 import { CanvasPlayer } from "./CanvasPlayer";
 import { formatTime } from "./formatTime";
 import { stallMonitor, nextRecovery } from "./recovery";
@@ -525,7 +526,7 @@ function EpisodePicker({ current, dismiss, play }) {
 }
 
 function App() {
-  const stageRef = useRef(null);
+  const [checking, setChecking] = useState(false);
   const position = useRef(0);
   const serial = useRef(0);
   const lastSave = useRef(null);
@@ -555,7 +556,6 @@ function App() {
   const [selected, setSelected] = useState(null);
   const [playInfo, setPlayInfo] = useState(null);
   const [error, setError] = useState("");
-  const [isFullscreen, setIsFullscreen] = useState(false);
   const [revision, setRevision] = useState(0);
   const [picking, setPicking] = useState(false);
   const [alignment, align] = useState(0);
@@ -581,6 +581,7 @@ function App() {
       .then(setSession)
       .catch(() => setError("播放器连接失败，请刷新重试"));
     const reset = () => {
+      setChecking(false);
       clearMember();
       close();
       setSession((previous) => ({
@@ -589,12 +590,9 @@ function App() {
         phoneOnly: previous?.phoneOnly,
       }));
     };
-    const fullscreen = () => setIsFullscreen(!!document.fullscreenElement);
     window.addEventListener("signedout", reset);
-    document.addEventListener("fullscreenchange", fullscreen);
     return () => {
       window.removeEventListener("signedout", reset);
-      document.removeEventListener("fullscreenchange", fullscreen);
     };
   }, []);
   // Also clear an idle library or a buffered player when the phone signs it out.
@@ -752,8 +750,10 @@ function App() {
   }
   return (
     <>
-      <div hidden={!!selected}>
+      {checking && <CarScreen onBack={() => setChecking(false)} />}
+      <div hidden={!!selected || checking}>
         <Library
+          checkScreen={() => setChecking(true)}
           session={session}
           revision={revision}
           lastSave={lastSave}
@@ -768,7 +768,7 @@ function App() {
         />
       </div>
       {selected && (
-        <section ref={stageRef} className="stage">
+        <section className="stage" data-car={car ? "true" : undefined}>
           <header className="stage-toolbar">
             <button className="fullscreen-button" onClick={close}>
               返回片库
@@ -912,16 +912,7 @@ function App() {
                   <option value="hls">流畅转码</option>
                 </select>
               )}
-              <button
-                className="fullscreen-button"
-                onClick={() =>
-                  document.fullscreenElement
-                    ? document.exitFullscreen()
-                    : stageRef.current.requestFullscreen()
-                }
-              >
-                {isFullscreen ? "退出全屏" : "全屏"}
-              </button>
+              <PlayerFullscreen />
             </div>
           </header>
           <div className="player-panel">
@@ -987,4 +978,6 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")).render(<App />);
+createRoot(document.getElementById("root")).render(
+  /^\/ua\/?$/.test(location.pathname) ? <CarScreen /> : <App />,
+);

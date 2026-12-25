@@ -220,6 +220,12 @@ test("HLS, local MP4, Bilibili, Tencent Video, short drama resume and auto-next 
   page.setDefaultTimeout(15000);
   await page.addInitScript(watchVideoElements);
   await page.addInitScript(() => {
+    const fullscreen = Element.prototype.requestFullscreen;
+    window.fullscreenCalls = [];
+    Element.prototype.requestFullscreen = function (options) {
+      window.fullscreenCalls.push([this.tagName, options?.navigationUI]);
+      return fullscreen.call(this, options);
+    };
     const Original = window.AudioWorkletNode;
     window.AudioWorkletNode = class extends Original {
       constructor(ctx, name, options) {
@@ -263,6 +269,12 @@ test("HLS, local MP4, Bilibili, Tencent Video, short drama resume and auto-next 
   await page.getByLabel("昵称").fill("小熊");
   await click("白兔");
   await click("创建并进入");
+  await click("车机检测");
+  await click("测试全屏");
+  await page.getByText(/^已进入全屏/).waitFor();
+  await click("退出全屏");
+  await page.getByText(/^已退出全屏/).waitFor();
+  await click("返回片库");
   await page.locator(".poster").filter({ hasText: "家庭片库" }).click();
   const saved = page.waitForRequest(
     (req) =>
@@ -272,9 +284,17 @@ test("HLS, local MP4, Bilibili, Tencent Video, short drama resume and auto-next 
   );
   await start();
   await checkFrames();
+  await click("全屏");
+  await page.waitForFunction(() => document.fullscreenElement === document.documentElement);
+  await checkFrames();
+  assert.deepEqual(await page.evaluate(() => window.fullscreenCalls), [
+    ["HTML", "hide"],
+    ["HTML", "hide"],
+  ]);
   await page.waitForFunction(() => +document.querySelector("input[type=range]").value >= 1000);
   await click("返回片库");
   await saved;
+  await page.waitForFunction(() => !document.fullscreenElement);
   await click("切换成员，当前是小熊");
   await click("主档案");
   await page.locator(".poster").filter({ hasText: "HLS" }).click();
