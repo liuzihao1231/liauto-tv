@@ -4,7 +4,10 @@ import { api } from "./api";
 import { formatTime } from "./formatTime";
 import "./bili.css";
 
-function Binding({ member, close, complete }) {
+export function Binding({ member, close, complete, service = "bili" }) {
+  const tencent = service === "tencent";
+  const prefix = tencent ? "/api/tencent/" : "/api/bili/";
+  const label = tencent ? "腾讯视频" : "B 站";
   const [qr, setQr] = useState(null),
     [state, setState] = useState("waiting"),
     [error, setError] = useState(""),
@@ -15,7 +18,7 @@ function Binding({ member, close, complete }) {
       timer,
       finished = false;
     const cancel = () => {
-      if (code && !finished) void api("/api/bili/cancel", { id: code }, { keepalive: true }).catch(() => {});
+      if (code && !finished) void api(prefix + "cancel", { id: code }, { keepalive: true }).catch(() => {});
     };
     const failed = (err) => {
       if (current) setError(err.message);
@@ -26,7 +29,7 @@ function Binding({ member, close, complete }) {
     window.addEventListener("keydown", escape);
     async function poll() {
       try {
-        const answer = await api("/api/bili/poll", { id: code });
+        const answer = await api(prefix + "poll", { id: code });
         if (!current) return;
         if (answer.state === "bound") {
           finished = true;
@@ -42,7 +45,7 @@ function Binding({ member, close, complete }) {
     setQr(null);
     setError("");
     setState("waiting");
-    api("/api/bili/qr", {})
+    api(prefix + "qr", {})
       .then(({ id, url }) => {
         code = id;
         if (!current) return cancel();
@@ -64,7 +67,12 @@ function Binding({ member, close, complete }) {
         if (e.target === e.currentTarget) close();
       }}
     >
-      <section className="bili-dialog" role="dialog" aria-modal="true" aria-label="绑定 B 站账号">
+      <section
+        className="bili-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={tencent ? "绑定腾讯视频账号" : "绑定 B 站账号"}
+      >
         <div>
           {error ? (
             <>
@@ -74,15 +82,25 @@ function Binding({ member, close, complete }) {
               </button>
             </>
           ) : qr ? (
-            <QRCodeSVG title="B 站登录码" value={qr} size={224} marginSize={4} level="M" />
+            <QRCodeSVG title={label + "登录码"} value={qr} size={224} marginSize={4} level="M" />
           ) : (
             <p>正在获取二维码…</p>
           )}
         </div>
         <div>
           <small>家庭账户 · {member.name}</small>
-          <h2>{state === "scanned" ? "请在 B 站 App 确认" : "用哔哩哔哩 App 扫码"}</h2>
-          <p>请使用自己的 B 站账号。绑定后，推荐和历史记录会跟随当前家庭账户。</p>
+          <h2>
+            {state === "scanned"
+              ? "请在 " + label + " App 确认"
+              : tencent
+                ? "用腾讯视频 App 扫码"
+                : "用哔哩哔哩 App 扫码"}
+          </h2>
+          <p>
+            {tencent
+              ? "请核对上方家庭账户。绑定后仍只播放可用的免费内容。"
+              : "请使用自己的 B 站账号。绑定后，推荐和历史记录会跟随当前家庭账户。"}
+          </p>
           <button className="fullscreen-button" autoFocus onClick={close}>
             取消
           </button>

@@ -1,31 +1,51 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { installMemberBinding, memberKey } from "./memberBinding.js";
 import { join } from "node:path";
 import { historyRoot, listStore } from "./dramaHistory.js";
 import { fail, parseLink, validVid, tencentSource } from "./tencentSource.js";
 
-export function installTencent(app, { origin, source = tencentSource() }) {
+export function installTencent(app, { origin, createSource = tencentSource, authorization }) {
   const store = listStore(join(historyRoot(), "tencent"));
   const sessions = new WeakMap();
-  function account(req) {
-    if (!req.viewer?.account || req.viewer.account.id !== req.member) throw fail(403, "请先登录家庭账户");
-    const owner = createHash("sha256")
-      .update(JSON.stringify([origin, req.viewer.uid, req.member]))
-      .digest("hex");
-    if (!sessions.has(req.viewer)) sessions.set(req.viewer, new Map());
-    return { owner, plays: sessions.get(req.viewer) };
+  // Public clips are anonymous. An authorized integration must supply both
+  // its own QR provider and a scoped client. Never pass a jar to the CDN.
+  const binding =
+    authorization &&
+    installMemberBinding(app, {
+      service: "tencent",
+      directory: "tencent-accounts",
+      label: "腾讯视频",
+      origin,
+      key: authorization.key,
+      client: authorization.provider,
+    });
+  if (!binding)
+    app.get("/api/tencent/account", async (req) => {
+      memberKey(req, origin);
+      return { enabled: false };
+    });
+  async function account(req) {
+    const owner = memberKey(req, origin);
+    const grant = binding && (await binding.load(owner));
+    // Keep channel results, in-flight probes and signed media URLs inside
+    // the authenticated viewer. Reset everything on account changes, including unbind.
+    let state = sessions.get(req.viewer);
+    if (state?.owner !== owner || state.version !== grant?.version) {
+      const source = grant ? authorization.createSource(grant.jar) : createSource();
+      state = { owner, version: grant?.version, source, plays: new Map(), checks: new Map() };
+      sessions.set(req.viewer, state);
+    }
+    return state;
   }
   const allowed = (handler) => async (req, reply) => {
     try {
-      return await handler(req, reply, account(req));
+      return await handler(req, reply, await account(req));
     } catch (err) {
       if (err.statusCode) throw err;
       throw fail(502, "暂时无法连接腾讯视频，请稍后重试");
     }
   };
-  // Probe public clips before listing them. Share only anonymous source
-  // checks, never a member’s playback session or progress.
-  const checks = new Map();
-  async function playable(vid, quality = 0) {
+  async function playable({ source, checks }, vid, quality = 0) {
     if (!validVid(vid)) throw fail(400, "请输入腾讯视频的单集或片段链接");
     const cached = checks.get(vid);
     if (!quality && cached && cached.until > Date.now()) return cached.result;
@@ -47,7 +67,8 @@ export function installTencent(app, { origin, source = tencentSource() }) {
 
   app.get(
     "/api/tencent/items",
-    allowed(async (req, reply, { owner }) => {
+    allowed(async (req, reply, user) => {
+      const { owner, source } = user;
       const { view = "clips", query = "", offset = "0" } = req.query;
       if (typeof query !== "string" || query.length > 600 || !/^\d{1,4}$/.test(offset))
         throw fail(400, "无效的查询");
@@ -66,7 +87,7 @@ export function installTencent(app, { origin, source = tencentSource() }) {
       const batch = ids.slice(start, start + 3);
       const results = await Promise.allSettled(
         batch.map(async (vid) => {
-          const { detail, media } = await playable(vid);
+          const { detail, media } = await playable(user, vid);
           const last = saved.find((item) => item.vid === vid);
           return {
             id: "tx-" + vid,
@@ -81,6 +102,8 @@ export function installTencent(app, { origin, source = tencentSource() }) {
         }),
       );
       if (view === "search" && results[0]?.status === "rejected") throw results[0].reason;
+      if (results.length && results.every((x) => x.status === "rejected" && x.reason?.statusCode === 429))
+        throw results[0].reason;
       return {
         items: results.filter((x) => x.status === "fulfilled").map((x) => x.value),
         more: start + 3 < ids.length,
@@ -90,11 +113,12 @@ export function installTencent(app, { origin, source = tencentSource() }) {
   app.post(
     "/api/tencent/prepare",
     { bodyLimit: 1024 },
-    allowed(async (req, reply, { owner, plays }) => {
+    allowed(async (req, reply, user) => {
+      const { owner, plays } = user;
       const { vid, quality = 0, line = "direct" } = req.body || {};
       if (!validVid(vid) || !Number.isInteger(quality) || line !== "direct")
         throw fail(400, "无效的播放请求");
-      const { detail, media } = await playable(vid, quality);
+      const { detail, media } = await playable(user, vid, quality);
       const item = { id: "tx-" + vid, vid, tencent: true, name: detail.name, image: detail.image };
       const now = Date.now();
       for (const [k, v] of plays) if (v.end <= now) plays.delete(k);
@@ -133,7 +157,7 @@ export function installTencent(app, { origin, source = tencentSource() }) {
         part = req.params.part;
       const url = media.manifest && /^\d{1,5}\.ts$/.test(part) && media.urls[Number.parseInt(part, 10)];
       if (!url) throw fail(404, "无此分段");
-      return source.stream(url, req.headers.range, reply, true);
+      return user.source.stream(url, req.headers.range, reply, true);
     }),
   );
   app.get(
@@ -141,7 +165,7 @@ export function installTencent(app, { origin, source = tencentSource() }) {
     allowed(async (req, reply, user) => {
       const { media } = active(req, user);
       if (media.ext !== "mp4") throw fail(404, "无此片源");
-      return source.stream(media.urls, req.headers.range, reply);
+      return user.source.stream(media.urls, req.headers.range, reply);
     }),
   );
   app.post(

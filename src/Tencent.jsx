@@ -1,11 +1,38 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
-import { Tile } from "./Bili";
+import { Binding, Tile } from "./Bili";
 
 export function Tencent({ member, select, lastSave, revision }) {
   const [term, setTerm] = useState(""),
     [query, setQuery] = useState({ view: "clips", offset: 0 });
   const [result, setResult] = useState(null);
+  const [account, setAccount] = useState(null);
+  const [binding, setBinding] = useState(false);
+  useEffect(() => {
+    const c = new AbortController();
+    api("/api/tencent/account", undefined, { signal: c.signal })
+      .then((data) => {
+        if (!c.signal.aborted && data.enabled !== false) setAccount(data);
+      })
+      .catch((err) => {
+        if (!c.signal.aborted && err.status === 409) setAccount({ invalid: true });
+      });
+    return () => c.abort();
+  }, []);
+  function connected(name) {
+    setAccount({ name });
+    setBinding(false);
+    setQuery((q) => ({ ...q }));
+  }
+  async function unlink() {
+    if (!window.confirm("解除当前家庭账户与腾讯视频的绑定？本站续播记录会保留。")) return;
+    try {
+      await api("/api/tencent/unbind", {});
+      connected(null);
+    } catch (err) {
+      setResult({ error: err.message });
+    }
+  }
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
@@ -25,6 +52,14 @@ export function Tencent({ member, select, lastSave, revision }) {
         <div className="heading">
           <h1>腾讯视频</h1>
           <span>{member.name} · 免费内容</span>
+          {account &&
+            (account.name || account.invalid ? (
+              <button onClick={unlink}>{account.name || "授权失效"} · 解绑</button>
+            ) : (
+              <button className="bind-action" onClick={() => setBinding(true)}>
+                绑定腾讯视频账号
+              </button>
+            ))}
         </div>
         <form
           role="search"
@@ -87,6 +122,9 @@ export function Tencent({ member, select, lastSave, revision }) {
               ? "暂无可续播的免费内容"
               : "暂时没有可播放的片段，可粘贴免费单集链接。"}
         </p>
+      )}
+      {binding && (
+        <Binding service="tencent" member={member} close={() => setBinding(false)} complete={connected} />
       )}
     </section>
   );

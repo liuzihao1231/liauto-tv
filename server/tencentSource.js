@@ -8,10 +8,24 @@ export const validVid = (x) => typeof x === "string" && /^[a-z0-9]{11}$/i.test(x
 export const validCid = (x) => typeof x === "string" && /^[a-z0-9]{15}$/i.test(x);
 const run = promisify(execFile);
 const script = fileURLToPath(new URL("./tencent.py", import.meta.url));
+// Bound CPU use across sessions. Keep two additional three-clip batches
+// in FIFO order instead of rejecting everyone after the first viewer.
 let workers = 0;
+const waiting = [];
+async function resolveClip(resolve, path) {
+  if (workers < 3) workers++;
+  else {
+    if (waiting.length >= 6) throw fail(429, "正在加载其他影片，请稍后再试");
+    await new Promise((resume) => waiting.push(resume));
+  }
+  try {
+    return await resolve(path);
+  } finally {
+    if (waiting.length) waiting.shift()();
+    else workers--;
+  }
+}
 async function extract(path) {
-  if (workers >= 3) throw fail(429, "正在加载其他影片，请稍后再试");
-  workers++;
   try {
     const { stdout } = await run(process.env.TENCENT_PYTHON || "python3", ["-I", script, path], {
       env: { PATH: process.env.PATH, LANG: "C.UTF-8" },
@@ -21,8 +35,6 @@ async function extract(path) {
     return JSON.parse(stdout).sources;
   } catch {
     throw fail(502, "暂未获取到公开片源，请稍后再试或在腾讯视频查看");
-  } finally {
-    workers--;
   }
 }
 
@@ -232,7 +244,9 @@ export function tencentSource(request = fetch, resolve = extract) {
   }
   async function prepare({ cid, vid }, quality) {
     if (!validVid(vid) || (cid && !validCid(cid))) throw fail(400, "无效视频编号");
-    const formats = (await resolve((cid ? "cover/" + cid : "page") + "/" + vid)).filter((x) => media(x.url));
+    const formats = (await resolveClip(resolve, (cid ? "cover/" + cid : "page") + "/" + vid)).filter((x) =>
+      media(x.url),
+    );
     const heights = [...new Set(formats.map((x) => Number(x.height) || 0))].sort((a, b) => b - a);
     if (quality && heights.includes(quality)) heights.unshift(...heights.splice(heights.indexOf(quality), 1));
     const qualities = heights.map((id) => ({ id, name: id ? id + "P" : "自动" }));

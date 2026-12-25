@@ -1,7 +1,6 @@
 import { manifest } from "./dash.js";
-import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
-import { join } from "node:path";
-import { historyRoot, listStore } from "./dramaHistory.js";
+import { createHash, randomBytes } from "node:crypto";
+import { installMemberBinding } from "./memberBinding.js";
 import { biliClient, bv, fail } from "./biliClient.js";
 
 const ticket = () => randomBytes(24).toString("base64url");
@@ -14,38 +13,14 @@ const number = (value, max = 10000) => {
 };
 
 export function installBili(app, { key, origin, client = biliClient() }) {
-  const store = listStore(join(historyRoot(), "bili"));
-  const keyBytes = hkdfSync("sha256", key, Buffer.from(origin), "liauto-tv/bili/v1", 32);
-  const pending = new Map(),
-    players = new WeakMap();
-  const member = (req) => {
-    if (!req.viewer?.account || req.viewer.account.id !== req.member) throw fail(403, "请先登录家庭账户");
-    return hash(JSON.stringify([origin, req.viewer.uid, req.member]));
-  };
-  function seal(owner, grant) {
-    const iv = randomBytes(12),
-      cipher = createCipheriv("aes-256-gcm", keyBytes, iv);
-    cipher.setAAD(Buffer.from(owner));
-    return Buffer.concat([
-      iv,
-      cipher.update(JSON.stringify(grant)),
-      cipher.final(),
-      cipher.getAuthTag(),
-    ]).toString("base64");
-  }
-  async function load(owner) {
-    const [entry] = await store.list(owner);
-    if (!entry) return null;
-    try {
-      const raw = Buffer.from(entry, "base64");
-      const decipher = createDecipheriv("aes-256-gcm", keyBytes, raw.subarray(0, 12));
-      decipher.setAAD(Buffer.from(owner));
-      decipher.setAuthTag(raw.subarray(-16));
-      return JSON.parse(Buffer.concat([decipher.update(raw.subarray(12, -16)), decipher.final()]));
-    } catch {
-      throw fail(409, "无法恢复 B 站登录，请解绑后重新授权");
-    }
-  }
+  const { store, member, load, post } = installMemberBinding(app, {
+    service: "bili",
+    label: " B 站",
+    key,
+    origin,
+    client,
+  });
+  const players = new WeakMap();
   const progressKey = (owner, grant) => "resume-" + hash(owner + "/" + (grant?.mid || "visitor"));
   function state(req) {
     if (!players.has(req.viewer)) players.set(req.viewer, { plays: new Map() });
@@ -57,65 +32,6 @@ export function installBili(app, { key, origin, client = biliClient() }) {
     if (!local.guest) local.guest = await client.visit();
     return local.guest;
   }
-  const post = (path, handler) => app.post("/api/bili/" + path, { bodyLimit: 2048 }, handler);
-  app.get("/api/bili/account", async (req) => {
-    const grant = await load(member(req));
-    return { name: grant?.name || null };
-  });
-  post("unbind", async (req) => {
-    const owner = member(req);
-    pending.delete(owner);
-    await store.change(owner, () => []);
-    return { ok: true };
-  });
-  const timer = setInterval(() => {
-    for (const [k, v] of pending) if (v.end <= Date.now()) pending.delete(k);
-  }, 30000);
-  timer.unref();
-  app.addHook("onClose", async () => clearInterval(timer));
-  post("qr", async (req) => {
-    const owner = member(req);
-    if (await load(owner)) throw fail(409, "请先解绑原来的 B 站账号");
-    const entry = { sid: req.viewer.sid, id: ticket(), end: Date.now() + 170000 };
-    pending.set(owner, entry);
-    const qr = await client.qr();
-    if (pending.get(owner) !== entry) throw expired();
-    entry.flow = qr;
-    return { id: entry.id, url: qr.url };
-  });
-  post("poll", async (req) => {
-    const owner = member(req),
-      entry = pending.get(owner);
-    const valid = () =>
-      entry?.flow &&
-      entry.sid === req.viewer.sid &&
-      entry.id === req.body?.id &&
-      pending.get(owner) === entry &&
-      entry.end > Date.now();
-    if (!valid()) throw expired();
-    if (entry.busy) return { state: "waiting" };
-    entry.busy = true;
-    try {
-      const result = await client.poll(entry.flow);
-      if (!valid()) throw expired();
-      if (result.state !== "bound") return { state: result.state };
-      const { mid, name, jar } = result;
-      await store.change(owner, (old) => {
-        if (old.length || !valid()) throw expired();
-        return [seal(owner, { mid, name, jar, version: ticket() })];
-      });
-      if (pending.get(owner) === entry) pending.delete(owner);
-      return { state: "bound", name };
-    } finally {
-      entry.busy = false;
-    }
-  });
-  post("cancel", async (req) => {
-    const owner = member(req),
-      entry = pending.get(owner);
-    if (entry?.sid === req.viewer.sid && entry.id === req.body?.id) pending.delete(owner);
-    return { ok: true };
-  });
   app.get("/api/bili/items", async (req) => {
     const owner = member(req),
       grant = await load(owner);

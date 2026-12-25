@@ -98,6 +98,9 @@ async function fixtures(dir) {
     bili: true,
     tencent: true,
   }));
+  app.get("/api/tencent/account", async () => ({ name: null }));
+  app.post("/api/tencent/qr", async () => ({ id: "demo", url: "https://example.org/authorize" }));
+  app.post("/api/tencent/poll", async () => ({ state: "bound", name: "TX user" }));
   app.get("/api/tencent/items", async () => ({
     items: [{ name: "TX show", id: "tx", vid: "first", tencent: true }],
   }));
@@ -318,6 +321,10 @@ test("HLS, local MP4, Bilibili, Tencent Video, short drama resume and auto-next 
   await page.getByLabel("B 站倍速").selectOption("1");
   await click("返回片库");
   await click("腾讯视频");
+  await click("绑定腾讯视频账号");
+  await page.getByRole("dialog", { name: "绑定腾讯视频账号" }).locator("svg").waitFor();
+  assert.equal(await page.locator("iframe,video").count(), 0);
+  await page.getByText("TX user · 解绑").waitFor();
   await page.locator(".bili .poster").filter({ hasText: "TX show" }).click();
   await start();
   await checkFrames();
