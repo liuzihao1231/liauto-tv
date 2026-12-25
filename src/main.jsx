@@ -589,7 +589,8 @@ function App() {
   }, [session]);
   async function prepare(video, mode = "auto", subtitle, autoStart = false) {
     const request = ++serial.current;
-    const previous = selected?.id === video.id ? position.current : video.drama ? video.position : null;
+    const previous =
+      selected?.id === video.id ? position.current : video.drama || video.bili ? video.position : null;
     setSaveError(false);
     setBufferStatus("");
     position.current = previous ?? 0;
@@ -606,11 +607,17 @@ function App() {
         video = { ...items[index], episodes: items, episodeIndex: index };
         setSelected(video);
       }
-      const info = video.drama
-        ? await buffer.take(video)
-        : video.local
-          ? await api("/api/videos/" + video.id + "/prepare", {})
-          : await api("/api/emby/prepare/" + video.id, { mode, subtitle });
+      const info = video.bili
+        ? await api("/api/bili/prepare", {
+            bvid: video.bvid,
+            page: video.page,
+            quality: mode === "auto" ? 80 : Number(mode),
+          })
+        : video.drama
+          ? await buffer.take(video)
+          : video.local
+            ? await api("/api/videos/" + video.id + "/prepare", {})
+            : await api("/api/emby/prepare/" + video.id, { mode, subtitle });
       if (request !== serial.current) return;
       position.current = previous ?? info.position ?? 0;
       setPlayInfo({ ...info, position: position.current, autoStart, request });
@@ -645,10 +652,15 @@ function App() {
     return <Family current={member?.id} choose={choose} logout={logout} />;
   const personalEmby = !!playInfo?.playId && member && member.id !== "main";
   function saveProgress(progress) {
-    const path = selected.drama
-      ? "/api/drama/" + selected.series + "/" + selected.id + "/progress"
-      : "/api/emby/play/" + playInfo.playId + "/report";
-    const body = selected.drama ? progress : { ...progress, event: progress.ended ? "stop" : "progress" };
+    const path = selected.bili
+      ? "/api/bili/play/" + playInfo.biliId + "/progress"
+      : selected.drama
+        ? "/api/drama/" + selected.series + "/" + selected.id + "/progress"
+        : "/api/emby/play/" + playInfo.playId + "/report";
+    const body =
+      selected.drama || selected.bili
+        ? progress
+        : { ...progress, event: progress.ended ? "stop" : "progress" };
     const saved = api(path, body, { keepalive: true }).then(
       () => true,
       () => false,
@@ -688,9 +700,42 @@ function App() {
               )}
             </div>
             <div className="playback-controls">
-              {selected.drama && (
+              {selected.bili && playInfo?.parts?.length > 1 && (
                 <select
-                  aria-label="短剧倍速"
+                  className="bili-parts"
+                  aria-label="分 P"
+                  value={selected.page}
+                  onChange={(e) => {
+                    const page = Number(e.target.value);
+                    prepare(
+                      { ...selected, page, id: selected.bvid + "-" + page, position: null },
+                      playInfo.quality,
+                    );
+                  }}
+                >
+                  {playInfo.parts.map((p) => (
+                    <option key={p.page} value={p.page}>
+                      P{p.page} · {p.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {selected.bili && playInfo?.qualities && (
+                <select
+                  aria-label="B 站清晰度"
+                  value={playInfo.quality}
+                  onChange={(e) => prepare(selected, e.target.value)}
+                >
+                  {playInfo.qualities.map((q) => (
+                    <option key={q.id} value={q.id}>
+                      {q.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {(selected.drama || selected.bili) && (
+                <select
+                  aria-label={selected.bili ? "B 站倍速" : "短剧倍速"}
                   value={rate}
                   onChange={(event) => {
                     const value = Number(event.target.value);
@@ -747,7 +792,7 @@ function App() {
                   ))}
                 </select>
               )}
-              {!selected.local && !selected.drama && (
+              {!selected.bili && !selected.local && !selected.drama && (
                 <select
                   aria-label="播放方式"
                   value={playInfo?.mode || "auto"}
@@ -783,10 +828,10 @@ function App() {
                 onPosition={position}
                 alignment={alignment}
                 align={selected.drama ? align : undefined}
-                rate={selected.drama ? rate : 1}
+                rate={selected.drama || selected.bili ? rate : 1}
                 preLoadTime={selected.drama ? 60 : 40}
                 autoStart={playInfo.autoStart}
-                saveProgress={selected.drama || personalEmby ? saveProgress : undefined}
+                saveProgress={selected.drama || selected.bili || personalEmby ? saveProgress : undefined}
                 onStarted={
                   selected.drama
                     ? () => {

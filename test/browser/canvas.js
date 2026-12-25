@@ -71,7 +71,47 @@ async function fixtures(dir) {
   await app.register(fastifyStatic, { root: resolve("dist"), wildcard: false });
   await app.register(fastifyStatic, { root: dir, prefix: "/fixtures/", decorateReply: false });
   const media = (ext) => ({ ext, libmediaUrl: "/fixtures/clip." + ext });
-  app.get("/api/session", () => ({ enabled: true, user: "demo", local: true, drama: true, family: true }));
+  app.get("/api/session", () => ({
+    enabled: true,
+    user: "demo",
+    local: true,
+    drama: true,
+    family: true,
+    bili: true,
+  }));
+  let bound = false;
+  app.get("/api/bili/account", async () => ({ name: bound ? "Test user" : null }));
+  app.post("/api/bili/qr", async () => ({ id: "demo", url: "https://account.bilibili.com/example" }));
+  app.post("/api/bili/poll", async () => {
+    bound = true;
+    return { state: "bound", name: "Test user" };
+  });
+  app.get("/api/bili/items", async (req) => ({
+    items: [
+      {
+        id: "BV1234567890-1",
+        page: 1,
+        bvid: "BV1234567890",
+        bili: true,
+        name: "Bili " + req.query.view,
+        author: "Test owner",
+        duration: 12000,
+      },
+    ],
+    next: "",
+  }));
+  app.post("/api/bili/prepare", async (req) => ({
+    libmediaUrl: "/fixtures/clip.mp4?p=" + req.body.page,
+    ext: "mp4",
+    quality: 64,
+    qualities: [{ id: 64, name: "720P" }],
+    biliId: "test",
+    parts: [
+      { page: 1, name: "Part one" },
+      { page: 2, name: "Part two" },
+    ],
+  }));
+  app.post("/api/bili/play/test/progress", async () => ({ ok: true }));
   const profiles = [{ id: "main", name: "主档案", avatar: 0 }];
   app.get("/api/profiles", () => ({ items: profiles }));
   app.post("/api/profiles", (req) => {
@@ -127,7 +167,7 @@ async function fixtures(dir) {
   return app;
 }
 
-test("HLS, local MP4, short drama resume and auto-next render moving Canvas frames without video elements", async (t) => {
+test("HLS, local MP4, Bilibili, short drama resume and auto-next render moving Canvas frames without video elements", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "liauto-tv-"));
   const app = await fixtures(dir).catch(async (error) => {
     await rm(dir, { recursive: true, force: true });
@@ -203,6 +243,24 @@ test("HLS, local MP4, short drama resume and auto-next render moving Canvas fram
   await checkFrames();
   await click("返回片库");
 
+  await click("B 站");
+  await click("绑定 B 站账号");
+  await page.getByRole("dialog", { name: "绑定 B 站账号" }).waitFor();
+  await page.getByText("Test user", { exact: true }).waitFor();
+  await page.locator(".bili .poster").filter({ hasText: "Bili feed" }).waitFor();
+  await click("B 站历史");
+  await page.locator(".bili .poster").filter({ hasText: "Bili history" }).waitFor();
+  await page.getByLabel("搜索 B 站").fill("demo");
+  await click("搜索");
+  await page.locator(".bili .poster").filter({ hasText: "Bili search" }).click();
+  await start();
+  await checkFrames();
+  await page.getByLabel("B 站倍速").selectOption("1.5");
+  await page.getByLabel("分 P").selectOption("2");
+  await start();
+  await checkFrames();
+  await page.getByLabel("B 站倍速").selectOption("1");
+  await click("返回片库");
   await click("本地视频");
   await page.locator(".poster").filter({ hasText: "MP4" }).click();
   await start();

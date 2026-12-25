@@ -20,7 +20,12 @@ export function installFamily(app) {
     const uid = req.viewer.uid;
     req.historyKey = uid;
     // Membership is per request. Two tabs sharing a cookie can play as different people.
-    if (!route.startsWith("/api/emby/") && !route.startsWith("/api/drama/")) return;
+    if (
+      !route.startsWith("/api/emby/") &&
+      !route.startsWith("/api/drama/") &&
+      !route.startsWith("/api/bili/")
+    )
+      return;
     const requested = req.headers["x-liauto-member"];
     const locked = req.viewer.account?.id;
     if (locked && requested && requested !== locked)

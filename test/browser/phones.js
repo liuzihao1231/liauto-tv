@@ -126,6 +126,13 @@ test("LAN invite, persistent device signing, authorization, delegation and revoc
   assert.equal(await car.getByText("谁在观看？").count(), 0);
   const current = await car.request.get(url + "/api/session");
   assert.equal((await current.json()).account.id, bound.member);
+  const bili = await car.request.get(url + "/api/bili/account");
+  assert.equal(bili.status(), 200);
+  assert.deepEqual(await bili.json(), { name: null });
+  const wrongAccount = await car.request.get(url + "/api/bili/account", {
+    headers: { "X-Liauto-Member": "main" },
+  });
+  assert.equal(wrongAccount.status(), 403);
   const mine = await car.request.get(url + "/api/profiles");
   assert.deepEqual(
     (await mine.json()).items.map((p) => p.name),
